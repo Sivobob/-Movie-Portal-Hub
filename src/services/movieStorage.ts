@@ -167,6 +167,8 @@ export function getNewEpisodesWithin24h(
 
   for (const movie of moviesList) {
     if (!movie || movie.published === false) continue;
+    const year = getMovieReleaseYear(movie);
+    if (year !== 2026) continue;
     if (!Array.isArray(movie.seasons) || movie.seasons.length === 0) continue;
 
     movie.seasons.forEach((season, sIdx) => {
@@ -175,10 +177,9 @@ export function getNewEpisodesWithin24h(
 
       season.episodes.forEach((ep, eIdx) => {
         if (!ep || !ep.streamUrl || !String(ep.streamUrl).trim()) return;
-        const year = getMovieReleaseYear(movie);
-        if (!isEpisodeNewActive(ep, nowMs, year)) return;
+        if (ep.showInNewEpisodes !== true) return;
 
-        const enabledAtMs = getTimestampMs(ep.newEpisodeEnabledAt);
+        const enabledAtMs = getTimestampMs(ep.newEpisodeEnabledAt) || getTimestampMs(movie.telegramDateMs) || getTimestampMs(movie.createdAt) || nowMs;
         const epNum = Number(ep.episodeNumber) || eIdx + 1;
         const resolvedLabel = getEpisodeDisplayLabel(ep, eIdx, true);
         items.push({

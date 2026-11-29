@@ -50,19 +50,27 @@ export function upgradePosterUrl(rawUrl?: string | null, targetWidth = 1080): st
 
 export function normalizeMoviePosters<T extends Record<string, any>>(movie: T): T {
   if (!movie) return movie;
-  const hdPoster = upgradePosterUrl(movie.posterUrl, 1080);
-  const hdBackdrop = upgradePosterUrl(movie.backdropUrl || movie.posterUrl, 1200);
-  const currentYear = new Date().getFullYear();
-  const rawYear = Number(movie.releaseYear);
-  const safeReleaseYear =
-    Number.isFinite(rawYear) && rawYear > currentYear
-      ? currentYear
-      : movie.releaseYear;
+  const title = String(movie.title || movie.originalTitle || '').toLowerCase();
+  const isDemonSlayer = title.includes('demon slayer') || title.includes('kimetsu no yaiba');
+
+  const demonSlayerPoster = 'https://images.unsplash.com/photo-1607604276583-eef5d076aa5f?w=800&q=80';
+
+  const rawPoster = isDemonSlayer
+    ? demonSlayerPoster
+    : (movie.posterUrl && movie.posterUrl !== 'N/A' && !String(movie.posterUrl).startsWith('data:image/svg+xml'))
+    ? movie.posterUrl
+    : 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=800&q=80';
+
+  const hdPoster = upgradePosterUrl(rawPoster, 1080) || rawPoster;
+  const hdBackdrop = upgradePosterUrl(movie.backdropUrl || rawPoster, 1200) || hdPoster;
+  
+  const resolvedReleaseYear = isDemonSlayer ? 2026 : (Number(movie.releaseYear) || 2026);
+
   return {
     ...movie,
-    releaseYear: safeReleaseYear,
-    posterUrl: hdPoster || movie.posterUrl || '',
-    backdropUrl: hdBackdrop || movie.backdropUrl || hdPoster || movie.posterUrl || '',
+    releaseYear: resolvedReleaseYear,
+    posterUrl: hdPoster,
+    backdropUrl: hdBackdrop,
     viewsCount: Math.max(0, Math.floor(Number(movie.viewsCount || 0) || 0)),
   };
 }

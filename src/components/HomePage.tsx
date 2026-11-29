@@ -96,46 +96,8 @@ export default function HomePage() {
   };
 
   const featuredMovies = useMemo(() => {
-    const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
-
-    // Freshly uploaded movies & series within the last 48 hours (auto-expire from slide after 48h)
-    const brandNew = movies
-      .filter((m: any) => {
-        if (!m || m.published === false) return false;
-        const t = Math.max(
-          getTimestampMs(m.telegramDateMs) || 0,
-          getTimestampMs(m.createdAt) || 0,
-          getTimestampMs(m.updatedAt) || 0
-        );
-        if (t <= 0) return false;
-        const ageMs = nowMs - t;
-        return ageMs >= -60_000 && ageMs < FORTY_EIGHT_HOURS_MS;
-      })
-      .sort((a: any, b: any) => {
-        const aTime = Math.max(
-          getTimestampMs(a.telegramDateMs) || 0,
-          getTimestampMs(a.createdAt) || 0,
-          getTimestampMs(a.updatedAt) || 0
-        );
-        const bTime = Math.max(
-          getTimestampMs(b.telegramDateMs) || 0,
-          getTimestampMs(b.createdAt) || 0,
-          getTimestampMs(b.updatedAt) || 0
-        );
-        return bTime - aTime;
-      });
-
-    if (brandNew.length > 0) {
-      return brandNew.slice(0, 6);
-    }
-
-    const fallback2026 = movies
-      .filter((m: any) => m && m.published !== false && is2026Release(m))
-      .slice(0, 6);
-
-    return fallback2026.length > 0
-      ? fallback2026
-      : movies.filter((m) => m && m.published !== false).slice(0, 6);
+    const list2026 = movies.filter((m: any) => m && m.published !== false && is2026Release(m));
+    return list2026.slice(0, 6);
   }, [movies, nowMs]);
 
   const categoryRef = useRef(category);
@@ -962,78 +924,7 @@ export default function HomePage() {
                 </div>
               </div>
             </>
-          ) : null}
-
-          {/* NEW EPISODES (Auto-expires from Home after 24h) */}
-          {newEpisodes24h.length > 0 && (
-            <div className="mt-5 px-3 sm:px-6">
-              <div className="flex items-center gap-2 mb-3 min-w-0">
-                <span className="w-1.5 h-5 bg-[#E50914] rounded-full flex-shrink-0" />
-                <h3 className="text-base sm:text-lg font-bold text-white tracking-wide truncate">
-                  New Episodes
-                </h3>
-              </div>
-              <div className="flex items-stretch gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {newEpisodes24h.map((item) => {
-                  const epCode = `S${String(item.seasonNumber).padStart(2, '0')} • E${item.episodeLabel || String(item.episodeNumber).padStart(2, '0')}`;
-                  return (
-                    <div
-                      key={item.key}
-                      onClick={() => handleMovieClick(item.movie, item.seasonIndex, item.episodeIndex)}
-                      className="flex-shrink-0 w-36 sm:w-44 bg-neutral-900 rounded-xl overflow-hidden border border-neutral-800 hover:border-red-600/60 flex flex-col shadow-lg cursor-pointer group transition-colors"
-                    >
-                      <div className="relative aspect-[3/4] w-full bg-neutral-950 overflow-hidden">
-                        <PosterImage
-                          posterUrl={item.movie.posterUrl || item.movie.backdropUrl}
-                          backdropUrl={item.movie.backdropUrl}
-                          title={item.movie.title}
-                          year={item.movie.releaseYear}
-                          width={400}
-                          isSeries
-                          alt={`${item.movie.title} ${epCode}`}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black via-black/25 to-transparent" />
-                        <span className="absolute top-2 left-2 bg-[#E50914] text-white font-black text-[9px] px-2 py-0.5 rounded shadow uppercase tracking-wider">
-                          NEW
-                        </span>
-                        <span className="absolute top-2 right-2 bg-black/80 backdrop-blur-sm text-white font-bold text-[10px] px-1.5 py-0.5 rounded border border-white/15">
-                          {epCode}
-                        </span>
-                        <div className="absolute inset-0 flex items-center justify-center">
-                          <div className="w-10 h-10 rounded-full bg-black/55 backdrop-blur-sm border border-white/40 text-white flex items-center justify-center shadow-lg group-hover:bg-[#E50914] group-hover:border-[#E50914] group-hover:scale-110 transition-all">
-                            <Play size={16} fill="white" className="ml-0.5" />
-                          </div>
-                        </div>
-                        <div className="absolute bottom-2 left-2 right-2 text-left flex items-end justify-between gap-1.5">
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-extrabold text-white truncate drop-shadow">
-                              {item.movie.title}
-                            </p>
-                            <p className="text-[11px] font-semibold text-red-400 truncate drop-shadow">
-                              {item.episodeTitle}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleMovieClick(item.movie, item.seasonIndex, item.episodeIndex);
-                            }}
-                            className="w-6 h-6 rounded-full bg-black/75 border border-white/20 text-gray-200 hover:text-white flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer"
-                            title="Series Details"
-                            aria-label="Series Details"
-                          >
-                            <Info size={12} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+           ) : null}
 
           {/* LATEST MOVIES & SERIES */}
           {latestMoviesAndSeries.length > 0 && (

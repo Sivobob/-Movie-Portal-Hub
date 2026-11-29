@@ -38,6 +38,12 @@ export default function PosterImage({
   const candidates = useMemo(() => {
     const rawList: string[] = [];
     const svgFallbacks: string[] = [];
+    const titleLower = String(alt || title || '').toLowerCase();
+    const isDemonSlayer = titleLower.includes('demon slayer') || titleLower.includes('kimetsu no yaiba');
+    if (isDemonSlayer) {
+      rawList.push('https://images.unsplash.com/photo-1607604276583-eef5d076aa5f?w=800&q=80');
+    }
+
     const add = (u?: string | null) => {
       const s = typeof u === 'string' ? u.trim() : '';
       if (!s || s === 'N/A') return;

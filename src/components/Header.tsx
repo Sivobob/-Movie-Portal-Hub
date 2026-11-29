@@ -379,14 +379,14 @@ export default function Header() {
               </button>
             </div>
             <p className="text-xs text-gray-300 leading-relaxed">
-              Open <strong className="text-white">Movie-Portal.apk</strong> from Chrome Downloads once complete. If your phone asks for permission:
+              If your phone shows an <strong className="text-red-400">"Invalid Package"</strong> or parse error when installing the APK, you can install the app instantly without APKs:
             </p>
             <ul className="text-xs text-gray-300 space-y-2 bg-neutral-950 border border-neutral-800 rounded-xl p-3">
               <li>
-                <strong className="text-yellow-400">1. Xiaomi / Redmi / POCO:</strong> Tap Settings, tick <span className="text-white font-semibold">"I&apos;m aware of the possible risks"</span>, wait 10 sec, tap <span className="text-white font-semibold">OK</span>, then tap <span className="text-white font-semibold">Install</span>.
+                <strong className="text-yellow-400">Instant Web/PWA Install:</strong> Tap your browser menu (<span className="text-white font-semibold">⋮</span>) and select <span className="text-white font-semibold">"Install App"</span> or <span className="text-white font-semibold">"Add to Home Screen"</span>. It installs in 1 second with no errors!
               </li>
               <li>
-                <strong className="text-yellow-400">2. Play Protect warning:</strong> Tap <span className="text-white font-semibold">More details</span> &rarr; <span className="text-white font-semibold">Install anyway</span>.
+                <strong className="text-yellow-400">Alternative (Xiaomi/Redmi):</strong> If using APK, tap Settings, tick <span className="text-white font-semibold">"I&apos;m aware of possible risks"</span>, wait 10s, and tap OK.
               </li>
             </ul>
             <button
