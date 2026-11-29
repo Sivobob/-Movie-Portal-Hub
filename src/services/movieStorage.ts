@@ -111,9 +111,11 @@ export const NEW_EPISODE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export function isEpisodeNewActive(
   ep: { showInNewEpisodes?: boolean; newEpisodeEnabledAt?: any } | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  movieReleaseYear: number = 2026
 ): boolean {
   if (!ep || ep.showInNewEpisodes !== true) return false;
+  if (movieReleaseYear !== 2026) return false;
   const enabledAtMs = getTimestampMs(ep.newEpisodeEnabledAt);
   if (enabledAtMs <= 0) return false;
   const ageMs = nowMs - enabledAtMs;
@@ -173,7 +175,8 @@ export function getNewEpisodesWithin24h(
 
       season.episodes.forEach((ep, eIdx) => {
         if (!ep || !ep.streamUrl || !String(ep.streamUrl).trim()) return;
-        if (!isEpisodeNewActive(ep, nowMs)) return;
+        const year = getMovieReleaseYear(movie);
+        if (!isEpisodeNewActive(ep, nowMs, year)) return;
 
         const enabledAtMs = getTimestampMs(ep.newEpisodeEnabledAt);
         const epNum = Number(ep.episodeNumber) || eIdx + 1;
