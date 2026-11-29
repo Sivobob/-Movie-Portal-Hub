@@ -81,7 +81,7 @@ const SERIES_EP_RE =
   /(?:^|[\s._\-\[(])(?:S\d{1,2}[\s._-]*E\d{1,4}|S\d{1,2}|Season[\s._-]*\d{1,2}(?:[\s._-]*(?:Ep|Episode)[\s._-]*\d{1,4})?|Episodes?[\s._-]*['’`,]*\s*[:\-–—=|]?\s*\d{1,4}|Epi?(?:sodes?)?\.?[\s._(-]*\d{1,4}|E0*\d{1,3}(?:[\s._-]*[-–—][\s._-]*E?0*\d{1,3})?|\d{1,2}x\d{1,4})(?:$|[\s._\-\])])|(?<=\S[\s._\-|(\[])Session[\s._-]*\d{1,2}(?:$|[\s._\-\]|)])/i;
 
 const SERIES_CUTOFF_RE =
-  /(?:^|[\s._\-\[(])(?:S0?\d{1,2}[\s._-]*E0?\d{1,4}|S0?\d{1,2}|(?:Season|Session)[\s._-]*\d{1,2}|Episodes?[\s._-]*\d{1,4}|Epi?(?:sodes?)?\.?[\s._(-]*\d{1,4}|E0*\d{1,3}(?:[\s._-]*[-–—][\s._-]*E?0*\d{1,3})?|\d{1,2}x\d{1,4})\b/i;
+  /(?:^|[\s._\-\[(])(?:S0?\d{1,2}[\s._-]*E0?\d{1,4}|S0?\d{1,2}|(?:Season|Session)[\s._-]*\d{1,2}|Episodes?[\s._-]*\d{1,4}|Epi?(?:sodes?)?\.?[\s._(-]*\d{1,4}|E0*\d{1,3}(?:[\s._-]*[-–—][\s._-]*E?0*\d{1,3})?|\d{1,2}x\d{1,4}|-\s*\d{1,4}\s*\(\s*(?:Season|Session)|\d{1,4}\s*\(\s*(?:Season|Session))\b/i;
 
 const PROMO_LINE_RE =
   /(?:join\s+@|join\s+our|join\s+channel|channel\s*[:\-–—]|powered\s+by|uploaded\s+by|upload\s+by|shared\s+by|share\s*&|subscribe|t\.me\/|https?:\/\/|download\s+link|request\s+here|feedback|backup\s+channel|follow\s+us|telegram\.me|watch\s+online|click\s+here|more\s+movies|visit\s+our|copyright|dmca|disclaimer)/i;
@@ -110,7 +110,8 @@ function stripDecorativeSymbols(input: string): string {
   return String(input || '')
     .normalize('NFKD')
     .replace(/[ᴀ-ᴢ]/g, (ch) => smallCapsMap[ch] || ch)
-    .replace(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u2022\u2023\u2043\u2500-\u257F★☆⭐🎬📺🔥✨👉👇━═─│┃•●◆◇■□▪▫»«›‹➤➜➞➣]+/gu, ' ')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u2022\u2023\u2043\u2500-\u257F★☆⭐🎬📺🔥✨👉👇━═─│┃•●◆◇■□▪▫»«›‹➤➜➞➣‼️⁉️❗❕💫🌟〽️✦]+/gu, ' ')
+    .replace(/(?:^|\s)(?:>>|<<|--+)(?=\s|$)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -243,7 +244,7 @@ function cleanSingleTitleLine(rawLine: string): {
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\([^)]*(?:dubbed|hindi|english|tamil|telugu|dual|audio|esub|480p|720p|1080p|4k|rip|cam)[^)]*\)/gi, ' ')
     .replace(/\b(?:full\s+movie|hindi\s+movie|south\s+movie|english\s+movie|new\s+movie|bollywood\s+movie|hollywood\s+movie|bollywood|hollywood|web\s+series|complete\s+series|complete\s+season|all\s+episodes|watch\s+online|free\s+download|download\s+now)\b/gi, ' ')
-    .replace(/^[\s\-–—:;,./\\]+|[\s\-–—:;,./\\]+$/g, '')
+    .replace(/^[\s!#*~=–—\-:;,./\\]+|[\s!#*~=–—\-:;,./\\]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -275,6 +276,7 @@ function parseSeriesSeasonEpisode(rawText: string): {
       : null;
   const seSingle = norm.match(/\bS0*(\d{1,2})\s*[-–—]?\s*E0*(\d{1,4})\b/i);
   const xMatch = norm.match(/\b0*(\d{1,2})x0*(\d{1,4})\b/i);
+  const preSeasonEp = norm.match(/\b0*(\d{1,4})\s*[-–—]?\s*\(\s*(?:Season|Session)\s*0*(\d{1,2})\b/i);
   const seasonWord = norm.match(/\b(?:(?:Season|Session)\s*['’`,]*\s*[:\-–—=|]?\s*|S\s*(?=\d))0*(\d{1,2})\b/i);
   const epRangeMatch = norm.match(/\b(?:Episodes?|Epi|Eps?)\s*['’`,]*\s*[:\-–—=|]?\s*\(?\s*0*(\d{1,4})\s*(?:-|–|—|\bto\b|\s+(?=0*\d{1,3}\b))\s*0*(\d{1,4})\s*\)?/i);
   const validEpRange =
@@ -311,6 +313,10 @@ function parseSeriesSeasonEpisode(rawText: string): {
     seasonNumber = parseInt(xMatch[1], 10);
     hasExplicitSeason = true;
     episodeNumber = parseInt(xMatch[2], 10);
+  } else if (preSeasonEp && parseInt(preSeasonEp[1], 10) > 0) {
+    seasonNumber = parseInt(preSeasonEp[2], 10);
+    hasExplicitSeason = true;
+    episodeNumber = parseInt(preSeasonEp[1], 10);
   } else {
     if (seasonWord) {
       seasonNumber = parseInt(seasonWord[1], 10);
@@ -507,9 +513,14 @@ export function parseTelegramMovieMeta(
     if (ONLY_LANG_QUALITY_TOKENS_RE.test(plain)) return false;
     // Pure standalone year line (handled via adjacentYearLine)
     if (/^[\[(]?\s*(?:19|20)\d{2}\s*[\])]?$/.test(plain)) return false;
-    // Ignore long descriptive/plot sentences unless explicitly prefixed with Movie/Series Name
+    // Ignore long descriptive/plot sentences unless explicitly prefixed with Movie/Series Name or having series/quality tokens
+    const isMediaReleaseLine =
+      SERIES_EP_RE.test(plain) ||
+      /\b(?:480p|720p|1080p|2160p|4k|hdrip|web[\s._-]*dl|bluray|hevc|x264|x265|hindi|audio|dual|complete)\b/i.test(plain);
+
     if (
       !EXPLICIT_TITLE_LABEL_RE.test(plain) &&
+      !isMediaReleaseLine &&
       (plain.length > 85 || plain.split(/\s+/).length > 12) &&
       !/^\s*.{2,45}[\[(]\s*(?:19|20)\d{2}\s*[\])]/.test(plain)
     ) {
