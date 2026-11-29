@@ -98,23 +98,44 @@ export default function HomePage() {
   const featuredMovies = useMemo(() => {
     const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
 
-    // Only 2026 releases stay in the featured slide, and auto-expire from the slide after 2 days (48 hours)
-    const brandNew2026 = movies
+    // Freshly uploaded movies & series within the last 48 hours (auto-expire from slide after 48h)
+    const brandNew = movies
       .filter((m: any) => {
         if (!m || m.published === false) return false;
-        if (!is2026Release(m)) return false;
-        const t = getTimestampMs(m.telegramDateMs) || getTimestampMs(m.createdAt) || 0;
+        const t = Math.max(
+          getTimestampMs(m.telegramDateMs) || 0,
+          getTimestampMs(m.createdAt) || 0,
+          getTimestampMs(m.updatedAt) || 0
+        );
         if (t <= 0) return false;
         const ageMs = nowMs - t;
         return ageMs >= -60_000 && ageMs < FORTY_EIGHT_HOURS_MS;
       })
       .sort((a: any, b: any) => {
-        const aTime = getTimestampMs(a.telegramDateMs) || getTimestampMs(a.createdAt) || 0;
-        const bTime = getTimestampMs(b.telegramDateMs) || getTimestampMs(b.createdAt) || 0;
+        const aTime = Math.max(
+          getTimestampMs(a.telegramDateMs) || 0,
+          getTimestampMs(a.createdAt) || 0,
+          getTimestampMs(a.updatedAt) || 0
+        );
+        const bTime = Math.max(
+          getTimestampMs(b.telegramDateMs) || 0,
+          getTimestampMs(b.createdAt) || 0,
+          getTimestampMs(b.updatedAt) || 0
+        );
         return bTime - aTime;
       });
 
-    return brandNew2026.slice(0, 6);
+    if (brandNew.length > 0) {
+      return brandNew.slice(0, 6);
+    }
+
+    const fallback2026 = movies
+      .filter((m: any) => m && m.published !== false && is2026Release(m))
+      .slice(0, 6);
+
+    return fallback2026.length > 0
+      ? fallback2026
+      : movies.filter((m) => m && m.published !== false).slice(0, 6);
   }, [movies, nowMs]);
 
   const categoryRef = useRef(category);
@@ -655,8 +676,26 @@ export default function HomePage() {
   }, [movies, nowMs]);
 
   const latestMoviesAndSeries = useMemo(() => {
-    // Show only 2026 release movies and web series in the Latest row
-    return movies.filter((m) => m && m.published !== false && is2026Release(m)).slice(0, 25);
+    // Show the most recently added or updated movies and web series first
+    return [...movies]
+      .filter((m) => m && m.published !== false)
+      .sort((a, b) => {
+        const aTime = Math.max(
+          getTimestampMs(a.telegramDateMs) || 0,
+          getTimestampMs(a.createdAt) || 0,
+          getTimestampMs(a.updatedAt) || 0
+        );
+        const bTime = Math.max(
+          getTimestampMs(b.telegramDateMs) || 0,
+          getTimestampMs(b.createdAt) || 0,
+          getTimestampMs(b.updatedAt) || 0
+        );
+        if (bTime !== aTime) return bTime - aTime;
+        const yearDiff = getMovieReleaseYear(b) - getMovieReleaseYear(a);
+        if (yearDiff !== 0) return yearDiff;
+        return String(a.title || '').localeCompare(String(b.title || ''));
+      })
+      .slice(0, 30);
   }, [movies]);
 
   const {
@@ -690,14 +729,32 @@ export default function HomePage() {
         new Map([...thriller, ...horror].map((m) => [m.id, m])).values()
       ),
       dramaMovies: getByGenre('drama'),
-      topSeries: movies.filter(
-        (m) =>
-          m.displayCategory === 'Series' ||
-          m.displayCategory === 'Anime' ||
-          m.originalCategory === 'Anime Series' ||
-          m.originalCategory === 'Web Series' ||
-          m.contentType === 'anime'
-      ),
+      topSeries: [...movies]
+        .filter(
+          (m) =>
+            m &&
+            m.published !== false &&
+            (m.displayCategory === 'Series' ||
+              m.displayCategory === 'Anime' ||
+              m.originalCategory === 'Anime Series' ||
+              m.originalCategory === 'Web Series' ||
+              m.contentType === 'anime' ||
+              (Array.isArray(m.seasons) && m.seasons.length > 0))
+        )
+        .sort((a, b) => {
+          const aTime = Math.max(
+            getTimestampMs(a.telegramDateMs) || 0,
+            getTimestampMs(a.createdAt) || 0,
+            getTimestampMs(a.updatedAt) || 0
+          );
+          const bTime = Math.max(
+            getTimestampMs(b.telegramDateMs) || 0,
+            getTimestampMs(b.createdAt) || 0,
+            getTimestampMs(b.updatedAt) || 0
+          );
+          if (bTime !== aTime) return bTime - aTime;
+          return getMovieReleaseYear(b) - getMovieReleaseYear(a);
+        }),
     };
   }, [movies]);
 

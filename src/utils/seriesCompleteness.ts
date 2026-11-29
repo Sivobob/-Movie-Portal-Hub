@@ -474,6 +474,24 @@ export function isSeriesComplete(
 ): boolean {
   if (!movie) return false;
   if (!hasPlayableContent(movie)) return false;
+  if (!isMovieRecordSeries(movie)) return true;
+  if (!Array.isArray(movie.seasons) || movie.seasons.length === 0) return true;
+
+  for (const s of movie.seasons) {
+    const sNum = Number(s?.seasonNumber) || 1;
+    const covered = getSeasonCoveredEpisodes(s);
+    if (covered.size === 0) {
+      if (Array.isArray(s.episodes) && s.episodes.some(isCompleteSeasonPackEpisode)) {
+        continue;
+      }
+      return false;
+    }
+    if (!covered.has(1)) return false;
+    if (expectedSeasonCounts && typeof expectedSeasonCounts[sNum] === 'number') {
+      const exp = expectedSeasonCounts[sNum];
+      if (covered.size < exp) return false;
+    }
+  }
   return true;
 }
 

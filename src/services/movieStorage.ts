@@ -261,12 +261,7 @@ export function getDeletedMovieIds(): Set<string> {
   return set;
 }
 
-export function isMovieDeleted(id?: string | null, title?: string | null, origTitle?: string | null): boolean {
-  const t = (String(title || '') + ' ' + String(origTitle || '')).toLowerCase();
-  // Permanently suppress Mushoku Tensei across all clients, seeds, and caches
-  if (t.includes('mushoku') || t.includes('jobless reincarnation') || t.includes('jobless reincarnat')) {
-    return true;
-  }
+export function isMovieDeleted(id?: string | null, _title?: string | null, _origTitle?: string | null): boolean {
   if (!id) return false;
   return getDeletedMovieIds().has(String(id));
 }
@@ -600,7 +595,7 @@ export async function deleteMovieFromFirestore(id: string, title?: string): Prom
 
 const STORAGE_KEY = 'movie_portal_movies_v5';
 
-// Immediate startup purge of deleted items or suppressed series (like Mushoku Tensei)
+// Immediate startup purge of deleted items
 if (typeof window !== 'undefined') {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

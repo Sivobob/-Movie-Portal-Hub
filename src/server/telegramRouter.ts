@@ -4563,9 +4563,17 @@ interface ExistingTitleDupEntry {
 }
 
 function normalizeDupTitleKey(title: string): string {
+  const smallCapsMap: Record<string, string> = {
+    'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ꜰ': 'f', 'ɢ': 'g', 'ʜ': 'h',
+    'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p',
+    'ǫ': 'q', 'ʀ': 'r', 'ѕ': 's', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z'
+  };
   return String(title || '')
+    .replace(/[ᴀ-ᴢ]/g, (ch) => smallCapsMap[ch] || ch)
     .toLowerCase()
     .replace(/\((?:tv\s*series|film|movie|series|\d{4})\)/gi, '')
+    .replace(/\b(?:seasons?|sessions?|s)\s*\d{1,2}\b/gi, '')
+    .replace(/\b(?:anime|movie|web\s*series|series)\b/gi, '')
     .replace(
       /\b(?:hdtc|hdts|tsrip|tcrip|hdcam|camrip|predvd|dvdscr|telesync|telecine|cinevood|cinevoo|cinewood|cinvood|holl[\s._-]*print(?:ed)?|hollywood[\s._-]*print(?:ed)?|hall[\s._-]*print)\b/gi,
       ''
