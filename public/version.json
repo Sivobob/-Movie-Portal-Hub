@@ -1,13 +1,13 @@
 {
-  "latestVersion": "3.5.330",
-  "minimumRequiredVersion": "3.5.329",
-  "latestVersionCode": 35330,
-  "minimumRequiredVersionCode": 35329,
+  "latestVersion": "3.5.337",
+  "minimumRequiredVersion": "3.5.337",
+  "latestVersionCode": 35337,
+  "minimumRequiredVersionCode": 35337,
   "otaEnabled": true,
-  "liveAppUrl": "https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app",
-  "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
+  "liveAppUrl": "https://ais-pre-m2icplc2htvi42fgasxogg-755452514312.asia-northeast1.run.app",
+  "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/download/v3.5.337/Movie-Portal.apk",
   "apkDownloadUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
   "isMandatory": true,
-  "updateMessage": "Movie Hub v3.5.330: Newly added series (Mushoku Tensei S1-S3) and movies (Clayface, Smurfs, Sense & Sensibility) now available instantly.",
-  "releaseNotes": "v3.5.330: Instant Telegram series & movies sync, 3 full seasons of Mushoku Tensei, Clayface, Smurfs, and Sense & Sensibility catalog updates."
+  "updateMessage": "Movie Portal v3.5.337: Full production release with Telegram instant sync, authenticated high-speed streaming, and enhanced video player.",
+  "releaseNotes": "v3.5.337: New signed production release with Telegram channel sync, 2026 content filters, Firestore real-time updates, and high-performance streaming."
 }
