@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import MovieCard from './MovieCard';
-import { Play, Film, Plus, Check, Info } from 'lucide-react';
+import {
+  Play,
+  Film,
+  Info,
+  Flame,
+  ChevronRight,
+  ArrowLeft,
+} from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -14,9 +21,7 @@ import {
   fetchMyList,
   saveWatchProgress,
 } from '../services/userWatchService';
-
 import {
-  getNewEpisodesWithin24h,
   getEpisodeDisplayLabel,
   getMovieReleaseYear,
   getTimestampMs,
@@ -26,6 +31,7 @@ import PosterImage from './PosterImage';
 import { parseDurationToSeconds } from '../utils/duration';
 import { resolveEpisodePlaybackDurationSec } from '../utils/playerHelpers';
 import { getAppPreferences, isMatureContent } from '../services/userPreferencesService';
+import { getWatchNowQualityLabel, normalizeQualityBadge } from '../utils/qualityBadge';
 
 const slideVariants = {
   enter: (direction: number) => ({
@@ -43,6 +49,27 @@ const slideVariants = {
     zIndex: 0,
   }),
 };
+
+function isSeriesContent(m: any): boolean {
+  if (!m) return false;
+  return Boolean(
+    m.displayCategory === 'Series' ||
+      m.displayCategory === 'Anime' ||
+      m.originalCategory === 'Anime Series' ||
+      m.originalCategory === 'Web Series' ||
+      m.originalCategory === 'Anime' ||
+      m.contentType === 'anime' ||
+      (Array.isArray(m.seasons) && m.seasons.length > 0)
+  );
+}
+
+function getLatestActivityMs(m: any): number {
+  return Math.max(
+    getTimestampMs(m?.telegramDateMs) || 0,
+    getTimestampMs(m?.createdAt) || 0,
+    getTimestampMs(m?.updatedAt) || 0
+  );
+}
 
 export default function HomePage() {
   const { user } = useAuth();
@@ -63,7 +90,10 @@ export default function HomePage() {
   }, []);
 
   const movies = useMemo(
-    () => (familyMode ? rawMovies.filter((m) => !isMatureContent(m)) : rawMovies),
+    () =>
+      (familyMode ? rawMovies.filter((m) => !isMatureContent(m)) : rawMovies).filter(
+        (m) => m && m.published !== false
+      ),
     [rawMovies, familyMode]
   );
 
@@ -84,21 +114,29 @@ export default function HomePage() {
   const [activeEpisodeIndex, setActiveEpisodeIndex] = useState(0);
   const [playingMovie, setPlayingMovie] = useState<any | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  // My List state
   const [myListIds, setMyListIds] = useState<Set<string>>(new Set());
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-
-  // Helper: Strictly verify 2026 release year for Featured slide
-  const is2026Release = (m: any): boolean => {
-    if (!m) return false;
-    return getMovieReleaseYear(m) === 2026;
-  };
 
   const featuredMovies = useMemo(() => {
-    const list2026 = movies.filter((m: any) => m && m.published !== false && is2026Release(m));
-    return list2026.slice(0, 6);
-  }, [movies, nowMs]);
+    if (movies.length === 0) return [];
+    const ranked = [...movies].sort((a, b) => {
+      const aFeat = a.featured ? 1 : 0;
+      const bFeat = b.featured ? 1 : 0;
+      if (bFeat !== aFeat) return bFeat - aFeat;
+
+      const aIs2026 = getMovieReleaseYear(a) === 2026 ? 1 : 0;
+      const bIs2026 = getMovieReleaseYear(b) === 2026 ? 1 : 0;
+      if (bIs2026 !== aIs2026) return bIs2026 - aIs2026;
+
+      const viewsDiff = (Number(b.viewsCount) || 0) - (Number(a.viewsCount) || 0);
+      if (viewsDiff !== 0) return viewsDiff;
+
+      const timeDiff = getLatestActivityMs(b) - getLatestActivityMs(a);
+      if (timeDiff !== 0) return timeDiff;
+
+      return getMovieReleaseYear(b) - getMovieReleaseYear(a);
+    });
+    return ranked.slice(0, 5);
+  }, [movies]);
 
   const categoryRef = useRef(category);
   const selectedMovieRef = useRef(selectedMovie);
@@ -125,13 +163,14 @@ export default function HomePage() {
     } catch {}
   }, [category]);
 
-  // Load user My List
   const loadUserHistory = () => {
     const uid = user?.uid || 'guest_user';
-    fetchMyList(uid).then((list) => {
-      const ids = new Set(list.map((item) => item.movieId));
-      setMyListIds(ids);
-    }).catch(() => {});
+    fetchMyList(uid)
+      .then((list) => {
+        const ids = new Set(list.map((item) => item.movieId));
+        setMyListIds(ids);
+      })
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -146,7 +185,7 @@ export default function HomePage() {
     }, 500);
     try {
       window.history.back();
-    } catch (e) {
+    } catch {
       ignoringPopstateRef.current = Math.max(0, ignoringPopstateRef.current - 1);
     }
   };
@@ -169,7 +208,6 @@ export default function HomePage() {
     }
   };
 
-  // Hardware & browser back button handler (strictly 1 step back per press)
   useEffect(() => {
     const handlePopState = () => {
       if (ignoringPopstateRef.current > 0) {
@@ -196,29 +234,31 @@ export default function HomePage() {
 
     let backListener: any = null;
     if (Capacitor.isNativePlatform()) {
-      import('@capacitor/app').then(({ App: CapApp }) => {
-        backListener = CapApp.addListener('backButton', () => {
-          if (typeof window !== 'undefined' && (window as any).__MOVIE_PORTAL_MANDATORY_UPDATE__) {
-            return;
-          }
-          if (playingMovieRef.current) {
-            closePlayer();
-            return;
-          }
-          if (selectedMovieRef.current) {
-            closeMovieDetails();
-            return;
-          }
-          if (categoryRef.current) {
-            setCategory(null, true);
-            return;
-          }
+      import('@capacitor/app')
+        .then(({ App: CapApp }) => {
+          backListener = CapApp.addListener('backButton', () => {
+            if (typeof window !== 'undefined' && (window as any).__MOVIE_PORTAL_MANDATORY_UPDATE__) {
+              return;
+            }
+            if (playingMovieRef.current) {
+              closePlayer();
+              return;
+            }
+            if (selectedMovieRef.current) {
+              closeMovieDetails();
+              return;
+            }
+            if (categoryRef.current) {
+              setCategory(null, true);
+              return;
+            }
 
-          try {
-            CapApp.exitApp();
-          } catch (e) {}
-        });
-      }).catch(() => {});
+            try {
+              CapApp.exitApp();
+            } catch {}
+          });
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -232,9 +272,6 @@ export default function HomePage() {
     };
   }, []);
 
-  // Global MoviesProvider keeps rawMovies synced live across all routes and resume events.
-
-  // Open specific movie/series when user taps a push/release notification
   useEffect(() => {
     if (movies.length === 0) return;
 
@@ -293,9 +330,7 @@ export default function HomePage() {
       (m) => m.id === selectedMovie.id || (selectedMovie.imdbId && m.imdbId === selectedMovie.imdbId)
     );
     if (!live) return selectedMovie;
-    return selectedMovie.currentTime
-      ? { ...live, currentTime: selectedMovie.currentTime }
-      : live;
+    return selectedMovie.currentTime ? { ...live, currentTime: selectedMovie.currentTime } : live;
   }, [selectedMovie, movies]);
 
   const resolvedPlayingParentMovie = useMemo(() => {
@@ -342,10 +377,9 @@ export default function HomePage() {
     }
     interactionTimeoutRef.current = setTimeout(() => {
       setIsUserInteracting(false);
-    }, 3000);
+    }, 3500);
   };
 
-  // Automatic hero slider (every 3 seconds)
   useEffect(() => {
     if (category !== null) return;
     if (featuredMovies.length <= 1) return;
@@ -354,20 +388,10 @@ export default function HomePage() {
     const interval = setInterval(() => {
       setSlideDirection(1);
       setActiveSlideIndex((prev) => (prev + 1) % featuredMovies.length);
-    }, 3000);
+    }, 4500);
 
     return () => clearInterval(interval);
   }, [category, featuredMovies.length, isUserInteracting, activeSlideIndex]);
-
-  const folderTabs: { label: string; value: string | null }[] = useMemo(
-    () => [
-      { label: 'All', value: null },
-      { label: 'Bollywood', value: 'Bollywood' },
-      { label: 'Hollywood', value: 'Hollywood' },
-      { label: 'Series', value: 'Series' },
-    ],
-    []
-  );
 
   const handleManualSwipe = (direction: 'left' | 'right') => {
     if (featuredMovies.length <= 1) return;
@@ -442,42 +466,159 @@ export default function HomePage() {
     }, 120);
   };
 
-  const currentFeatured = featuredMovies.length > 0
-    ? (featuredMovies[activeSlideIndex] || featuredMovies[0])
-    : null;
+  const currentFeatured =
+    featuredMovies.length > 0 ? featuredMovies[activeSlideIndex] || featuredMovies[0] : null;
+
+  const {
+    trendingNowMovies,
+    popularMovies,
+    latestMovies,
+    popularSeries,
+    actionMovies,
+    suspenseMovies,
+    comedyMovies,
+    romanceMovies,
+    thrillerHorrorMovies,
+    dramaMovies,
+  } = useMemo(() => {
+    const nonSeries = movies.filter((m) => !isSeriesContent(m));
+    const seriesList = movies.filter((m) => isSeriesContent(m));
+
+    const trendingSorted = [...movies].sort((a, b) => {
+      const viewsDiff = (Number(b.viewsCount) || 0) - (Number(a.viewsCount) || 0);
+      if (viewsDiff !== 0) return viewsDiff;
+      const featDiff = (b.featured ? 1 : 0) - (a.featured ? 1 : 0);
+      if (featDiff !== 0) return featDiff;
+      const timeDiff = getLatestActivityMs(b) - getLatestActivityMs(a);
+      if (timeDiff !== 0) return timeDiff;
+      return getMovieReleaseYear(b) - getMovieReleaseYear(a);
+    });
+
+    const popularMoviesSorted = [...nonSeries].sort((a, b) => {
+      const aScore = (Number(a.rating) || 0) * 15 + (Number(a.viewsCount) || 0);
+      const bScore = (Number(b.rating) || 0) * 15 + (Number(b.viewsCount) || 0);
+      if (bScore !== aScore) return bScore - aScore;
+      const yearDiff = getMovieReleaseYear(b) - getMovieReleaseYear(a);
+      if (yearDiff !== 0) return yearDiff;
+      return getLatestActivityMs(b) - getLatestActivityMs(a);
+    });
+
+    const latestMoviesSorted = [...nonSeries].sort((a, b) => {
+      const timeDiff = getLatestActivityMs(b) - getLatestActivityMs(a);
+      if (timeDiff !== 0) return timeDiff;
+      const yearDiff = getMovieReleaseYear(b) - getMovieReleaseYear(a);
+      if (yearDiff !== 0) return yearDiff;
+      return String(a.title || '').localeCompare(String(b.title || ''));
+    });
+
+    const popularSeriesSorted = [...seriesList].sort((a, b) => {
+      const aScore = (Number(a.viewsCount) || 0) + (Number(a.rating) || 0) * 10;
+      const bScore = (Number(b.viewsCount) || 0) + (Number(b.rating) || 0) * 10;
+      if (bScore !== aScore) return bScore - aScore;
+      const timeDiff = getLatestActivityMs(b) - getLatestActivityMs(a);
+      if (timeDiff !== 0) return timeDiff;
+      return getMovieReleaseYear(b) - getMovieReleaseYear(a);
+    });
+
+    const getByGenre = (genreKeyword: string) => {
+      const kw = genreKeyword.toLowerCase();
+      return movies.filter((m) => {
+        const g = String(m.genre || '').toLowerCase();
+        const cat = String(m.displayCategory || '').toLowerCase();
+        const orig = String(m.originalCategory || '').toLowerCase();
+        return g.includes(kw) || cat.includes(kw) || orig.includes(kw);
+      });
+    };
+
+    const thriller = getByGenre('thriller');
+    const horror = getByGenre('horror');
+
+    return {
+      trendingNowMovies: trendingSorted,
+      popularMovies: popularMoviesSorted,
+      latestMovies: latestMoviesSorted,
+      popularSeries: popularSeriesSorted,
+      actionMovies: getByGenre('action'),
+      suspenseMovies: getByGenre('suspense'),
+      comedyMovies: getByGenre('comedy'),
+      romanceMovies: getByGenre('romance'),
+      thrillerHorrorMovies: Array.from(
+        new Map([...thriller, ...horror].map((m) => [m.id, m])).values()
+      ),
+      dramaMovies: getByGenre('drama'),
+    };
+  }, [movies]);
 
   const categoryMovies = useMemo(() => {
     if (!category) return [];
-    const filtered = movies.filter((m) => {
-      if (!m || m.published === false) return false;
-      if (category === 'Bollywood') {
-        return (
-          m.displayCategory === 'Bollywood' ||
-          m.originalCategory === 'Bollywood Movie' ||
-          m.originalCategory === 'South Indian Movie'
+    switch (category) {
+      case 'Trending':
+        return trendingNowMovies;
+      case 'Popular':
+        return popularMovies;
+      case 'Latest':
+        return latestMovies;
+      case 'Movies':
+        return sortMoviesList(movies.filter((m) => !isSeriesContent(m)));
+      case 'Series':
+        return popularSeries;
+      case 'Bollywood':
+        return sortMoviesList(
+          movies.filter(
+            (m) =>
+              m.displayCategory === 'Bollywood' ||
+              m.originalCategory === 'Bollywood Movie' ||
+              m.originalCategory === 'South Indian Movie'
+          )
         );
-      }
-      if (category === 'Hollywood') {
-        return (
-          m.displayCategory === 'Hollywood' ||
-          m.originalCategory === 'Hollywood Movie'
+      case 'Hollywood':
+        return sortMoviesList(
+          movies.filter(
+            (m) => m.displayCategory === 'Hollywood' || m.originalCategory === 'Hollywood Movie'
+          )
         );
-      }
-      if (category === 'Series') {
-        return (
-          m.displayCategory === 'Series' ||
-          m.displayCategory === 'Anime' ||
-          m.originalCategory === 'Anime Series' ||
-          m.originalCategory === 'Anime Movie' ||
-          m.originalCategory === 'Web Series' ||
-          m.originalCategory === 'Anime' ||
-          m.contentType === 'anime'
-        );
-      }
-      return m.displayCategory === category;
-    });
-    return sortMoviesList(filtered);
-  }, [category, movies]);
+      case 'Action':
+        return actionMovies;
+      case 'Suspense':
+        return suspenseMovies;
+      case 'Comedy':
+        return comedyMovies;
+      case 'Romance':
+        return romanceMovies;
+      case 'Thriller & Horror':
+        return thrillerHorrorMovies;
+      case 'Drama':
+        return dramaMovies;
+      default:
+        return sortMoviesList(movies.filter((m) => m.displayCategory === category));
+    }
+  }, [
+    category,
+    movies,
+    trendingNowMovies,
+    popularMovies,
+    latestMovies,
+    popularSeries,
+    actionMovies,
+    suspenseMovies,
+    comedyMovies,
+    romanceMovies,
+    thrillerHorrorMovies,
+    dramaMovies,
+  ]);
+
+  const categoryFilterChips = useMemo(
+    () => [
+      { label: 'All Movies', value: 'Movies' },
+      { label: 'Trending', value: 'Trending' },
+      { label: 'Popular', value: 'Popular' },
+      { label: 'Latest', value: 'Latest' },
+      { label: 'Bollywood', value: 'Bollywood' },
+      { label: 'Hollywood', value: 'Hollywood' },
+      { label: 'Web Series', value: 'Series' },
+    ],
+    []
+  );
 
   const handleMovieClick = (movie: any, seasonIndex = 0, episodeIndex = 0) => {
     setActiveSeasonIndex(seasonIndex);
@@ -487,7 +628,7 @@ export default function HomePage() {
     if (window.history.state?.appModal !== 'movie_detail') {
       try {
         window.history.pushState({ ...(window.history.state || {}), appModal: 'movie_detail' }, '');
-      } catch (e) {}
+      } catch {}
     }
   };
 
@@ -507,7 +648,7 @@ export default function HomePage() {
       if (window.history.state?.appModal !== 'player') {
         try {
           window.history.pushState({ ...(window.history.state || {}), appModal: 'player' }, '');
-        } catch (e) {}
+        } catch {}
       }
     };
 
@@ -561,7 +702,7 @@ export default function HomePage() {
           videoQualities: ep.videoQualities,
           displayCategory: movie.displayCategory,
           posterUrl: movie.posterUrl,
-          movie: movie,
+          movie,
           seasonIndex: sIdx,
           episodeIndex: eIdx,
           language: audioLanguage || movie.language,
@@ -621,199 +762,217 @@ export default function HomePage() {
     }
   };
 
-  useEffect(() => {
-    const updateClock = () => setNowMs(Date.now());
-    const timer = setInterval(updateClock, 30_000);
-    window.addEventListener('focus', updateClock);
-    document.addEventListener('visibilitychange', updateClock);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener('focus', updateClock);
-      document.removeEventListener('visibilitychange', updateClock);
-    };
-  }, []);
+  const renderHorizontalSection = (
+    title: string,
+    items: any[],
+    seeAllCategory: string,
+    eagerFirst = false
+  ) => {
+    if (!items || items.length === 0) return null;
 
-  const newEpisodes24h = useMemo(() => {
-    return getNewEpisodesWithin24h(movies, nowMs);
-  }, [movies, nowMs]);
+    return (
+      <section className="mt-6 max-w-7xl mx-auto w-full px-3.5 sm:px-6">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-1 h-5 rounded-full bg-gradient-to-b from-[#a855f7] to-[#7c3aed] flex-shrink-0" />
+            <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight truncate">
+              {title}
+            </h2>
+          </div>
 
-  const latestMoviesAndSeries = useMemo(() => {
-    // Show the most recently added or updated movies and web series first
-    return [...movies]
-      .filter((m) => m && m.published !== false)
-      .sort((a, b) => {
-        const aTime = Math.max(
-          getTimestampMs(a.telegramDateMs) || 0,
-          getTimestampMs(a.createdAt) || 0,
-          getTimestampMs(a.updatedAt) || 0
-        );
-        const bTime = Math.max(
-          getTimestampMs(b.telegramDateMs) || 0,
-          getTimestampMs(b.createdAt) || 0,
-          getTimestampMs(b.updatedAt) || 0
-        );
-        if (bTime !== aTime) return bTime - aTime;
-        const yearDiff = getMovieReleaseYear(b) - getMovieReleaseYear(a);
-        if (yearDiff !== 0) return yearDiff;
-        return String(a.title || '').localeCompare(String(b.title || ''));
-      })
-      .slice(0, 30);
-  }, [movies]);
+          <button
+            type="button"
+            onClick={() => setCategory(seeAllCategory)}
+            className="text-xs sm:text-sm font-semibold text-[#a855f7] hover:text-purple-300 flex items-center gap-0.5 whitespace-nowrap flex-shrink-0 min-h-[36px] px-1 cursor-pointer transition-colors"
+          >
+            <span>See All</span>
+            <ChevronRight size={15} className="stroke-[2.4]" />
+          </button>
+        </div>
 
-  const {
-    suspenseMovies,
-    actionMovies,
-    comedyMovies,
-    romanceMovies,
-    thrillerHorrorMovies,
-    dramaMovies,
-    topSeries,
-  } = useMemo(() => {
-    const getByGenre = (genreKeyword: string) => {
-      const kw = genreKeyword.toLowerCase();
-      return movies.filter((m) => {
-        const g = String(m.genre || '').toLowerCase();
-        const cat = String(m.displayCategory || '').toLowerCase();
-        const orig = String(m.originalCategory || '').toLowerCase();
-        return g.includes(kw) || cat.includes(kw) || orig.includes(kw);
-      });
-    };
+        <div className="flex items-start gap-3 sm:gap-4 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
+          {items.slice(0, 20).map((movie, idx) => {
+            const releaseYear = movie?.releaseYear || movie?.year;
+            const isSeries = isSeriesContent(movie);
+            return (
+              <div
+                key={movie.id}
+                onClick={() => handleMovieClick(movie)}
+                className="flex-shrink-0 w-[114px] sm:w-[144px] md:w-[162px] cursor-pointer group"
+              >
+                <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#12101a] border border-white/10 group-hover:border-purple-500/60 shadow-lg shadow-black/60 transition-colors">
+                  <PosterImage
+                    posterUrl={movie.posterUrl}
+                    backdropUrl={movie.backdropUrl}
+                    title={movie.title}
+                    year={releaseYear}
+                    width={420}
+                    alt={movie.title}
+                    isSeries={isSeries}
+                    loading={eagerFirst && idx < 6 ? 'eager' : 'lazy'}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                </div>
+                <div className="mt-1.5 px-0.5 min-w-0">
+                  <h3 className="text-xs sm:text-[13px] font-semibold text-white truncate group-hover:text-purple-300 transition-colors leading-snug">
+                    {movie.title}
+                  </h3>
+                  <p className="text-[11px] font-medium text-neutral-400 truncate mt-0.5">
+                    {releaseYear ? String(releaseYear) : movie.displayCategory || (isSeries ? 'Series' : 'Movie')}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
 
-    const thriller = getByGenre('thriller');
-    const horror = getByGenre('horror');
+  const featuredQualityLabel = useMemo(() => {
+    if (!currentFeatured) return 'HD';
+    const explicit = normalizeQualityBadge(currentFeatured.qualityBadge);
+    if (explicit !== 'NONE') return explicit;
+    return getWatchNowQualityLabel(currentFeatured) === 'Holl Print' ? 'HDTC' : 'HD';
+  }, [currentFeatured]);
 
-    return {
-      suspenseMovies: getByGenre('suspense'),
-      actionMovies: getByGenre('action'),
-      comedyMovies: getByGenre('comedy'),
-      romanceMovies: getByGenre('romance'),
-      thrillerHorrorMovies: Array.from(
-        new Map([...thriller, ...horror].map((m) => [m.id, m])).values()
-      ),
-      dramaMovies: getByGenre('drama'),
-      topSeries: [...movies]
-        .filter(
-          (m) =>
-            m &&
-            m.published !== false &&
-            (m.displayCategory === 'Series' ||
-              m.displayCategory === 'Anime' ||
-              m.originalCategory === 'Anime Series' ||
-              m.originalCategory === 'Web Series' ||
-              m.contentType === 'anime' ||
-              (Array.isArray(m.seasons) && m.seasons.length > 0))
-        )
-        .sort((a, b) => {
-          const aTime = Math.max(
-            getTimestampMs(a.telegramDateMs) || 0,
-            getTimestampMs(a.createdAt) || 0,
-            getTimestampMs(a.updatedAt) || 0
-          );
-          const bTime = Math.max(
-            getTimestampMs(b.telegramDateMs) || 0,
-            getTimestampMs(b.createdAt) || 0,
-            getTimestampMs(b.updatedAt) || 0
-          );
-          if (bTime !== aTime) return bTime - aTime;
-          return getMovieReleaseYear(b) - getMovieReleaseYear(a);
-        }),
-    };
-  }, [movies]);
+  const featuredMetaLine = useMemo(() => {
+    if (!currentFeatured) return '';
+    const rawGenre = String(currentFeatured.genre || '').trim();
+    const genreParts = rawGenre
+      ? rawGenre
+          .split(/[,/|·•]+/)
+          .map((s: string) => s.trim())
+          .filter(Boolean)
+          .slice(0, 2)
+      : [currentFeatured.displayCategory || currentFeatured.originalCategory || 'Movie'];
+    const yr = getMovieReleaseYear(currentFeatured);
+    return [...genreParts, yr > 0 ? String(yr) : ''].filter(Boolean).join(' • ');
+  }, [currentFeatured]);
 
-
-  const renderFolderTabRow = (overHero: boolean) => (
-    <div
-      className={
-        overHero
-          ? 'absolute top-0 left-0 right-0 z-20 bg-gradient-to-b from-black via-black/70 to-transparent px-4 sm:px-6 pt-1 pb-5 pointer-events-auto'
-          : 'sticky top-0 z-30 bg-black/95 backdrop-blur-md px-4 sm:px-6 py-1.5 border-b border-white/[0.06]'
-      }
-    >
-      <div className="max-w-7xl mx-auto flex items-center gap-6 sm:gap-8 overflow-x-auto scrollbar-none">
-        {folderTabs.map((tab) => {
-          const isActive = category === tab.value;
-          return (
-            <button
-              key={tab.label}
-              type="button"
-              onClick={() => setCategory(tab.value)}
-              className={`min-h-[40px] relative pb-1 flex items-center cursor-pointer whitespace-nowrap flex-shrink-0 transition-all tracking-tight drop-shadow-[0_1px_6px_rgba(0,0,0,0.85)] ${
-                isActive
-                  ? 'text-white font-bold text-[17px] sm:text-[18px]'
-                  : 'text-[#b4b9c2] hover:text-white font-normal text-[16px] sm:text-[17px]'
-              }`}
-            >
-              <span>{tab.label}</span>
-              {isActive && (
-                <span className="absolute bottom-0 left-0 right-0 h-[2.5px] bg-red-600 rounded-full" />
-              )}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
+  const categoryTitleLabel = useMemo(() => {
+    switch (category) {
+      case 'Trending':
+        return 'Trending Now';
+      case 'Popular':
+        return 'Popular Movies';
+      case 'Latest':
+        return 'Latest Movies';
+      case 'Series':
+        return 'Popular Web Series';
+      case 'Movies':
+        return 'All Movies';
+      default:
+        return category || 'Browse';
+    }
+  }, [category]);
 
   return (
-    <div
-      className="relative flex-1 w-full max-w-full bg-black text-white flex flex-col select-none touch-pan-y pt-0 pb-[calc(5.75rem+env(safe-area-inset-bottom))]"
-    >
-
+    <div className="relative flex-1 w-full max-w-full bg-[#06060b] text-white flex flex-col select-none touch-pan-y pt-0 pb-[calc(6rem+env(safe-area-inset-bottom))]">
       {toastMessage && (
-        <div className="fixed top-[max(4.25rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[120] bg-neutral-900/95 border border-red-600/50 text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-2xl backdrop-blur-md max-w-[90vw] truncate">
+        <div className="fixed top-[max(4.5rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[120] bg-[#141020]/95 border border-purple-500/50 text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-2xl backdrop-blur-md max-w-[90vw] truncate">
           {toastMessage}
         </div>
       )}
 
-      {(category || !currentFeatured) && renderFolderTabRow(false)}
-
       {category ? (
-        <div className="flex-grow pt-3 touch-pan-y">
-          <div className="flex items-center justify-between gap-2 px-3 sm:px-4 mb-4">
-            <h2 className="text-white font-black text-lg sm:text-xl tracking-wide uppercase truncate">
-              {category}
-            </h2>
+        <div className="flex-grow pt-3 max-w-7xl mx-auto w-full touch-pan-y">
+          <div className="px-3.5 sm:px-6 mb-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setCategory(null)}
+                aria-label="Back to Home"
+                className="w-10 h-10 rounded-full bg-white/[0.06] hover:bg-purple-500/20 border border-white/10 flex items-center justify-center text-white flex-shrink-0 cursor-pointer transition-colors"
+              >
+                <ArrowLeft size={18} />
+              </button>
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-1 h-5 rounded-full bg-gradient-to-b from-[#a855f7] to-[#7c3aed] flex-shrink-0" />
+                <h1 className="text-white font-bold text-lg sm:text-2xl tracking-tight truncate">
+                  {categoryTitleLabel}
+                </h1>
+              </div>
+            </div>
+            <span className="text-xs font-semibold text-neutral-400 tabular-nums flex-shrink-0">
+              {categoryMovies.length} {categoryMovies.length === 1 ? 'title' : 'titles'}
+            </span>
+          </div>
+
+          {/* Purple Category Filter Chips */}
+          <div className="px-3.5 sm:px-6 mb-4 flex items-center gap-2 overflow-x-auto scrollbar-none pb-1">
+            {categoryFilterChips.map((chip) => {
+              const isActive = category === chip.value;
+              return (
+                <button
+                  key={chip.value}
+                  type="button"
+                  onClick={() => setCategory(chip.value)}
+                  className={`px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap flex-shrink-0 transition-all cursor-pointer border ${
+                    isActive
+                      ? 'bg-gradient-to-r from-[#7c3aed] to-[#9333ea] border-purple-400/50 text-white shadow-md shadow-purple-700/30'
+                      : 'bg-[#12101a] border-white/10 text-neutral-300 hover:border-purple-500/40 hover:text-white'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
           </div>
 
           {categoryMovies.length === 0 ? (
             <div className="py-24 px-4 text-center">
-              <Film className="mx-auto mb-3 text-neutral-700" size={44} />
-              <h3 className="text-2xl font-black text-red-500 tracking-wider uppercase mb-2">
-                NO {category.toUpperCase()} FOUND
-              </h3>
-              <p className="text-xs text-gray-500 max-w-xs mx-auto">
-                No {category === 'Series' ? 'series' : `${category.toLowerCase()} movies`} have been uploaded yet.
+              <Film className="mx-auto mb-3 text-purple-500/40" size={44} />
+              <h2 className="text-xl font-bold text-white tracking-tight mb-1">
+                No {categoryTitleLabel} Found
+              </h2>
+              <p className="text-xs text-neutral-400 max-w-xs mx-auto">
+                No titles have been uploaded to this category yet.
               </p>
             </div>
           ) : (
-            <>
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2 sm:gap-3 px-2 sm:px-4 pb-8">
-                {categoryMovies.map((movie, idx) => (
-                  <div key={movie.id} className="relative group">
-                    <MovieCard
-                      movie={movie}
-                      loading={idx < 12 ? 'eager' : 'lazy'}
-                      onClick={() => handleMovieClick(movie)}
-                    />
-                  </div>
-                ))}
-              </div>
-            </>
+            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 sm:gap-4 px-3.5 sm:px-6 pb-8">
+              {categoryMovies.map((movie, idx) => (
+                <MovieCard
+                  key={movie.id}
+                  movie={movie}
+                  loading={idx < 12 ? 'eager' : 'lazy'}
+                  onClick={() => handleMovieClick(movie)}
+                />
+              ))}
+            </div>
           )}
         </div>
+      ) : isLoading && movies.length === 0 ? (
+        <div className="max-w-7xl mx-auto w-full px-3.5 sm:px-6 pt-3 space-y-6">
+          <div className="w-full h-[230px] sm:h-[340px] rounded-2xl sm:rounded-3xl bg-[#12101b] border border-white/10 animate-pulse" />
+          <div className="space-y-3">
+            <div className="w-36 h-5 rounded bg-white/10 animate-pulse" />
+            <div className="flex gap-3 overflow-hidden">
+              {[0, 1, 2, 3, 4].map((n) => (
+                <div key={n} className="w-[114px] sm:w-[144px] flex-shrink-0 space-y-2">
+                  <div className="aspect-[2/3] rounded-xl bg-[#12101b] animate-pulse" />
+                  <div className="h-3 w-4/5 rounded bg-white/10 animate-pulse" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       ) : movies.length === 0 ? (
-        <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center">
-          <Film size={44} className="text-neutral-700 mb-3" />
-          <h2 className="text-2xl font-black text-red-500 uppercase tracking-wider mb-2">NO CONTENT FOUND</h2>
-          <p className="text-xs text-gray-500 max-w-sm">Please upload movies or series in the Admin panel.</p>
+        <div className="relative flex-1 min-h-[60dvh] flex flex-col items-center justify-center p-6 text-center">
+          <Film size={44} className="text-purple-500/40 mb-3" />
+          <h2 className="text-xl font-bold text-white tracking-tight mb-1">No Content Found</h2>
+          <p className="text-xs text-neutral-400 max-w-sm">
+            Please upload movies or series in the Admin panel.
+          </p>
         </div>
       ) : (
         <div className="flex flex-col w-full">
-          {currentFeatured ? (
-            <>
-              {/* Cinematic Hero Banner with Folder Tabs Overlaid on Top Gradient Edge (Matching Reference Screenshot) */}
+          {/* Cinematic Featured Banner */}
+          {currentFeatured && (
+            <div className="max-w-7xl mx-auto w-full px-3.5 sm:px-6 pt-3">
               <div
-                className="relative w-full h-[32dvh] sm:h-[40dvh] flex flex-col justify-end overflow-hidden select-none touch-pan-y"
+                className="relative w-full h-[240px] sm:h-[340px] md:h-[400px] lg:h-[440px] rounded-2xl sm:rounded-3xl overflow-hidden border border-white/10 bg-[#100c1b] shadow-[0_18px_50px_rgba(124,58,237,0.18)] select-none touch-pan-y"
                 onTouchStart={handleTouchStart}
                 onTouchMove={handleTouchMove}
                 onTouchEnd={handleTouchEnd}
@@ -821,7 +980,6 @@ export default function HomePage() {
                 onMouseMove={handleTouchMove}
                 onMouseUp={handleTouchEnd}
               >
-                {renderFolderTabRow(true)}
                 <AnimatePresence initial={false} custom={slideDirection}>
                   <motion.div
                     key={currentFeatured.id || activeSlideIndex}
@@ -846,319 +1004,121 @@ export default function HomePage() {
                       backdropUrl={currentFeatured.posterUrl}
                       title={currentFeatured.title}
                       year={currentFeatured.releaseYear}
-                      width={900}
+                      width={1200}
                       alt={currentFeatured.title}
                       loading="eager"
-                      className="absolute inset-0 w-full h-full object-cover object-center brightness-105 contrast-105"
+                      className="absolute inset-0 w-full h-full object-cover object-center sm:object-right-top brightness-105"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black via-black/35 to-transparent" />
+                    <div className="absolute inset-0 bg-gradient-to-r from-[#07050d] via-[#07050d]/80 via-45% to-transparent" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#07050d]/95 via-transparent to-[#07050d]/25" />
                   </motion.div>
                 </AnimatePresence>
 
-                {/* Hero Banner Overlay Title & Clean Right Layout */}
-                <div className="relative z-10 p-3 sm:p-5 pt-12 flex items-end justify-between">
-                  <div className="max-w-[70%]">
-                    <h1 className="text-2xl sm:text-4xl font-black tracking-tighter uppercase text-white drop-shadow-2xl font-sans line-clamp-1">
-                      {currentFeatured.title}
-                    </h1>
+                {/* Left-Aligned Hero Metadata & Buttons */}
+                <div className="relative z-10 h-full flex flex-col justify-end p-4 sm:p-7 md:p-9 max-w-[82%] sm:max-w-[58%] pointer-events-none">
+                  {/* Trending & Quality Badges */}
+                  <div className="flex items-center gap-2 mb-2">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-600/85 border border-red-400/35 text-white text-[11px] font-bold shadow">
+                      <Flame size={12} className="fill-amber-300 text-amber-300" />
+                      <span>Trending</span>
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-black/65 border border-white/20 text-neutral-100 text-[11px] font-bold backdrop-blur-sm">
+                      {featuredQualityLabel}
+                    </span>
                   </div>
 
-                  {/* Slider Dots */}
-                  {featuredMovies.length > 1 && (
-                    <div className="flex items-center gap-1.5 pb-2">
-                      {featuredMovies.slice(0, 5).map((_, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => {
-                            setSlideDirection(idx > activeSlideIndex ? 1 : -1);
-                            setActiveSlideIndex(idx);
-                          }}
-                          className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                            idx === activeSlideIndex ? 'w-5 bg-red-600' : 'w-1.5 bg-white/40'
-                          }`}
-                        />
-                      ))}
-                    </div>
+                  {/* Movie Title */}
+                  <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white leading-[1.05] drop-shadow-xl line-clamp-2">
+                    {currentFeatured.title}
+                  </h1>
+
+                  {/* Genre & Release Year */}
+                  {featuredMetaLine && (
+                    <p className="text-xs sm:text-sm text-neutral-200 font-medium mt-1.5 truncate">
+                      {featuredMetaLine}
+                    </p>
                   )}
-                </div>
-              </div>
 
-              {/* Reference Screenshot Style Mini Preview Card Below Banner */}
-              <div className="px-3 sm:px-6 -mt-3 relative z-20">
-                <div
-                  onClick={() => handleMovieClick(currentFeatured)}
-                  className="bg-neutral-900/95 hover:bg-neutral-900 border border-neutral-800 hover:border-red-600/50 rounded-2xl p-2.5 sm:p-3 flex items-center justify-between gap-3 shadow-xl cursor-pointer group transition-all"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-12 h-14 sm:w-14 sm:h-16 rounded-xl overflow-hidden bg-neutral-950 flex-shrink-0 border border-white/10 shadow">
-                      <PosterImage
-                        posterUrl={currentFeatured.posterUrl || currentFeatured.backdropUrl}
-                        backdropUrl={currentFeatured.backdropUrl}
-                        title={currentFeatured.title}
-                        width={300}
-                        alt={currentFeatured.title}
-                        compactFallback
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <h4 className="text-xs sm:text-sm font-black text-white uppercase tracking-tight truncate group-hover:text-red-500 transition-colors">
-                        {currentFeatured.title}
-                      </h4>
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold text-gray-400 mt-0.5">
-                        <span className="bg-neutral-800 text-gray-300 px-1.5 py-0.2 rounded text-[10px]">
-                          {currentFeatured.displayCategory || currentFeatured.originalCategory || 'Movie'}
-                        </span>
-                        <span>•</span>
-                        <span>{currentFeatured.releaseYear || (currentFeatured as any).year || '2026'}</span>
-                        <span>•</span>
-                        <span className="text-red-400 truncate">{currentFeatured.genre || 'Action'}</span>
-                      </div>
-                    </div>
-                  </div>
+                  {/* Synopsis */}
+                  {currentFeatured.description && (
+                    <p className="text-[11px] sm:text-sm text-neutral-300/90 leading-snug mt-1.5 line-clamp-2 max-w-md">
+                      {currentFeatured.description}
+                    </p>
+                  )}
 
-                  <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black flex items-center justify-center flex-shrink-0 shadow-lg shadow-emerald-500/20 group-hover:scale-105 transition-all">
-                    <Play size={18} fill="black" className="ml-0.5" />
+                  {/* Watch Now + Info Details Buttons */}
+                  <div className="flex items-center gap-2.5 mt-3.5 sm:mt-5 pointer-events-auto">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleWatchNow(currentFeatured);
+                      }}
+                      className="min-h-[40px] sm:min-h-[44px] px-4 sm:px-6 rounded-full bg-gradient-to-r from-[#7c3aed] to-[#9333ea] hover:from-[#8b5cf6] hover:to-[#a855f7] text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-[0_8px_24px_rgba(147,51,234,0.45)] active:scale-95 transition-all cursor-pointer"
+                    >
+                      <Play size={15} fill="white" />
+                      <span>Watch Now</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleMovieClick(currentFeatured);
+                      }}
+                      aria-label="Details"
+                      title="Movie Details"
+                      className="w-[40px] h-[40px] sm:w-[44px] sm:h-[44px] rounded-full bg-[#161124]/80 hover:bg-[#231a3a] border-2 border-[#8b5cf6] text-white flex items-center justify-center backdrop-blur-sm active:scale-95 transition-all cursor-pointer"
+                    >
+                      <Info size={18} />
+                    </button>
                   </div>
                 </div>
               </div>
-            </>
-           ) : null}
 
-          {/* LATEST MOVIES & SERIES */}
-          {latestMoviesAndSeries.length > 0 && (
-            <div className="mt-6 px-3 sm:px-6">
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-wide mb-3">
-                Latest Movies &amp; Series
-              </h3>
-              <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {latestMoviesAndSeries.map((movie) => (
-                  <div
-                    key={movie.id}
-                    onClick={() => handleMovieClick(movie)}
-                    className="flex-shrink-0 w-28 sm:w-32 relative group cursor-pointer"
-                  >
-                    <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-neutral-950 border border-neutral-800/90 shadow-md">
-                      <PosterImage
-                        posterUrl={movie.posterUrl}
-                        backdropUrl={movie.backdropUrl}
-                        title={movie.title}
-                        year={movie.releaseYear}
-                        width={400}
-                        alt={movie.title}
-                        loading="eager"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
+              {/* Carousel Pagination Dots Below Banner */}
+              {featuredMovies.length > 1 && (
+                <div className="flex items-center justify-center gap-1.5 mt-3">
+                  {featuredMovies.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      aria-label={`Show featured slide ${idx + 1}`}
+                      onClick={() => {
+                        setSlideDirection(idx > activeSlideIndex ? 1 : -1);
+                        setActiveSlideIndex(idx);
+                      }}
+                      className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                        idx === activeSlideIndex
+                          ? 'w-6 bg-[#8b5cf6]'
+                          : 'w-1.5 bg-white/25 hover:bg-white/45'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          {/* 2. DYNAMIC GENRE ROW: Suspenseful Movies */}
-          {suspenseMovies.length > 0 && (
-            <div className="mt-6 px-3 sm:px-6">
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-wide mb-3">
-                Suspenseful Movies
-              </h3>
-              <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {suspenseMovies.slice(0, 25).map((movie) => (
-                  <div key={movie.id} onClick={() => handleMovieClick(movie)} className="flex-shrink-0 w-28 sm:w-32 relative group cursor-pointer">
-                    <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-neutral-950 border border-neutral-800/90 shadow-md">
-                      <PosterImage
-                        posterUrl={movie.posterUrl}
-                        backdropUrl={movie.backdropUrl}
-                        title={movie.title}
-                        year={movie.releaseYear}
-                        width={400}
-                        alt={movie.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* Primary Horizontal Scrollable Rows */}
+          {renderHorizontalSection('Trending Now', trendingNowMovies, 'Trending', true)}
+          {renderHorizontalSection('Popular Movies', popularMovies, 'Popular', true)}
+          {renderHorizontalSection('Latest Movies', latestMovies, 'Latest', false)}
+          {renderHorizontalSection('Popular Web Series', popularSeries, 'Series', false)}
 
-          {/* 3. DYNAMIC GENRE ROW: Blockbuster Action & Adventure Movies */}
-          {actionMovies.length > 0 && (
-            <div className="mt-6 px-3 sm:px-6">
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-wide mb-3">
-                Blockbuster Action &amp; Adventure Movies
-              </h3>
-              <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {actionMovies.slice(0, 25).map((movie) => (
-                  <div key={movie.id} onClick={() => handleMovieClick(movie)} className="flex-shrink-0 w-28 sm:w-32 relative group cursor-pointer">
-                    <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-neutral-950 border border-neutral-800/90 shadow-md">
-                      <PosterImage
-                        posterUrl={movie.posterUrl}
-                        backdropUrl={movie.backdropUrl}
-                        title={movie.title}
-                        year={movie.releaseYear}
-                        width={400}
-                        alt={movie.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* Preserved Genre Rows */}
+          {renderHorizontalSection('Action & Adventure', actionMovies, 'Action', false)}
+          {renderHorizontalSection('Suspenseful Movies', suspenseMovies, 'Suspense', false)}
+          {renderHorizontalSection('Comedy Movies', comedyMovies, 'Comedy', false)}
+          {renderHorizontalSection('Romantic Movies', romanceMovies, 'Romance', false)}
+          {renderHorizontalSection('Thriller & Horror', thrillerHorrorMovies, 'Thriller & Horror', false)}
+          {renderHorizontalSection('Drama Movies', dramaMovies, 'Drama', false)}
 
-          {/* 4. TOP 10 SERIES SECTION */}
-          {topSeries.length > 0 && (
-            <div className="mt-6 px-3 sm:px-6">
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-wide mb-3">
-                Top 10 Series
-              </h3>
-              <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {topSeries.slice(0, 10).map((movie, index) => (
-                  <div
-                    key={movie.id}
-                    onClick={() => handleMovieClick(movie)}
-                    className="flex-shrink-0 w-28 sm:w-32 cursor-pointer group relative"
-                  >
-                    <div className="relative aspect-[2/3] w-full bg-neutral-950 rounded-xl overflow-hidden border border-neutral-800/90 shadow-md">
-                      <PosterImage
-                        posterUrl={movie.posterUrl || movie.backdropUrl}
-                        backdropUrl={movie.backdropUrl}
-                        title={movie.title}
-                        year={movie.releaseYear}
-                        width={400}
-                        isSeries
-                        alt={movie.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                      <span className="absolute top-1.5 right-1.5 bg-black/85 text-white font-black text-[11px] px-2 py-0.5 rounded border border-white/20">
-                        #{index + 1}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 5. DYNAMIC GENRE ROW: Comedy Movies */}
-          {comedyMovies.length > 0 && (
-            <div className="mt-6 px-3 sm:px-6">
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-wide mb-3">
-                Comedy Movies
-              </h3>
-              <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {comedyMovies.slice(0, 25).map((movie) => (
-                  <div key={movie.id} onClick={() => handleMovieClick(movie)} className="flex-shrink-0 w-28 sm:w-32 relative group cursor-pointer">
-                    <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-neutral-950 border border-neutral-800/90 shadow-md">
-                      <PosterImage
-                        posterUrl={movie.posterUrl}
-                        backdropUrl={movie.backdropUrl}
-                        title={movie.title}
-                        year={movie.releaseYear}
-                        width={400}
-                        alt={movie.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 6. DYNAMIC GENRE ROW: Romantic Movies */}
-          {romanceMovies.length > 0 && (
-            <div className="mt-6 px-3 sm:px-6">
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-wide mb-3">
-                Romantic Movies
-              </h3>
-              <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {romanceMovies.slice(0, 25).map((movie) => (
-                  <div key={movie.id} onClick={() => handleMovieClick(movie)} className="flex-shrink-0 w-28 sm:w-32 relative group cursor-pointer">
-                    <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-neutral-950 border border-neutral-800/90 shadow-md">
-                      <PosterImage
-                        posterUrl={movie.posterUrl}
-                        backdropUrl={movie.backdropUrl}
-                        title={movie.title}
-                        year={movie.releaseYear}
-                        width={400}
-                        alt={movie.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 7. DYNAMIC GENRE ROW: Thriller & Horror Movies */}
-          {thrillerHorrorMovies.length > 0 && (
-            <div className="mt-6 px-3 sm:px-6">
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-wide mb-3">
-                Thriller &amp; Horror Movies
-              </h3>
-              <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {thrillerHorrorMovies.slice(0, 25).map((movie) => (
-                  <div key={movie.id} onClick={() => handleMovieClick(movie)} className="flex-shrink-0 w-28 sm:w-32 relative group cursor-pointer">
-                    <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-neutral-950 border border-neutral-800/90 shadow-md">
-                      <PosterImage
-                        posterUrl={movie.posterUrl}
-                        backdropUrl={movie.backdropUrl}
-                        title={movie.title}
-                        year={movie.releaseYear}
-                        width={400}
-                        alt={movie.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 8. DYNAMIC GENRE ROW: Drama Movies */}
-          {dramaMovies.length > 0 && (
-            <div className="mt-6 px-3 sm:px-6">
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-wide mb-3">
-                Drama Movies
-              </h3>
-              <div className="flex items-center gap-3 overflow-x-auto pb-2 scrollbar-none touch-pan-x touch-pan-y">
-                {dramaMovies.slice(0, 25).map((movie) => (
-                  <div key={movie.id} onClick={() => handleMovieClick(movie)} className="flex-shrink-0 w-28 sm:w-32 relative group cursor-pointer">
-                    <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-neutral-950 border border-neutral-800/90 shadow-md">
-                      <PosterImage
-                        posterUrl={movie.posterUrl}
-                        backdropUrl={movie.backdropUrl}
-                        title={movie.title}
-                        year={movie.releaseYear}
-                        width={400}
-                        alt={movie.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="h-12" />
+          <div className="h-6" />
         </div>
       )}
 
-      {/* Movie & Series Details Page Matching Reference Screenshot */}
+      {/* Existing Movie & Series Details Modal */}
       {resolvedSelectedMovie && !playingMovie && (
         <MovieDetailsModal
           isOpen={Boolean(resolvedSelectedMovie)}
@@ -1167,7 +1127,10 @@ export default function HomePage() {
           onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
           allMovies={movies}
           userId={user?.uid || 'guest_user'}
-          isSavedInMyList={Boolean(resolvedSelectedMovie && myListIds.has(resolvedSelectedMovie.id || resolvedSelectedMovie.imdbId))}
+          isSavedInMyList={Boolean(
+            resolvedSelectedMovie &&
+              myListIds.has(resolvedSelectedMovie.id || resolvedSelectedMovie.imdbId)
+          )}
           onToggleMyList={(m) => toggleMyList({ stopPropagation: () => {} } as any, m)}
           onSelectMovie={(m) => {
             setActiveSeasonIndex(0);
@@ -1180,7 +1143,7 @@ export default function HomePage() {
         />
       )}
 
-      {/* In-App Video Player Modal */}
+      {/* Existing In-App Video Player Modal */}
       {playingMovie && (
         <VideoPlayerModal
           isOpen={Boolean(playingMovie)}

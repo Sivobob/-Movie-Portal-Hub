@@ -16,7 +16,7 @@ html {
   overflow: visible;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  background-color: #000000;
+  background-color: #06060b;
   color: #ffffff;
 }
 
@@ -29,7 +29,7 @@ body {
   margin: 0;
   padding: 0;
   overflow: visible;
-  background-color: #000000;
+  background-color: #06060b;
   color: #ffffff;
   overscroll-behavior-y: contain;
   touch-action: pan-y;
@@ -91,6 +91,14 @@ input, textarea, select, [contenteditable="true"] {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
 /* Native Android Styled Scrollbar */
 ::-webkit-scrollbar {
   width: 3px;
@@ -104,7 +112,7 @@ input, textarea, select, [contenteditable="true"] {
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #facc15;
+  background: #9333ea;
 }
 
 * {

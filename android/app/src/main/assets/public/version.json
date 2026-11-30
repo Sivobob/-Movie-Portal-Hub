@@ -1,13 +1,13 @@
 {
-  "latestVersion": "3.5.330",
-  "minimumRequiredVersion": "3.5.329",
-  "latestVersionCode": 35330,
-  "minimumRequiredVersionCode": 35329,
+  "latestVersion": "3.5.343",
+  "minimumRequiredVersion": "3.5.343",
+  "latestVersionCode": 35343,
+  "minimumRequiredVersionCode": 35343,
   "otaEnabled": true,
-  "liveAppUrl": "https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app",
-  "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
+  "liveAppUrl": "https://ais-pre-v5uj5rxvcqhxjfo7x5ccyr-835315626292.asia-northeast1.run.app",
+  "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/download/v3.5.343/Movie-Portal.apk",
   "apkDownloadUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
   "isMandatory": true,
-  "updateMessage": "Movie Hub v3.5.330: Newly added series (Mushoku Tensei S1-S3) and movies (Clayface, Smurfs, Sense & Sensibility) now available instantly.",
-  "releaseNotes": "v3.5.330: Instant Telegram series & movies sync, 3 full seasons of Mushoku Tensei, Clayface, Smurfs, and Sense & Sensibility catalog updates."
+  "updateMessage": "Movie Portal v3.5.343: Redesigned dark black & purple streaming UI with featured banner, category carousels, and updated Android Firebase config.",
+  "releaseNotes": "v3.5.343: New Movie Portal dark & purple UI bundled locally with verified Firebase Android config."
 }

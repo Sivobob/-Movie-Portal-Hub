@@ -32,15 +32,15 @@ var firebase_applet_config_default;
 var init_firebase_applet_config = __esm({
   "firebase-applet-config.json"() {
     firebase_applet_config_default = {
-      projectId: "gen-lang-client-0267042672",
-      appId: "1:751106178257:web:0984f4a9002148ca2d99f0",
-      apiKey: "AIzaSyD99sVptrf0qh_EAlDGi8LicHK6lWYgYfQ",
-      authDomain: "gen-lang-client-0267042672.firebaseapp.com",
-      firestoreDatabaseId: "ai-studio-movieportalhub-664a3e40-85f3-4758-945e-fd031bdc459f",
-      storageBucket: "gen-lang-client-0267042672.firebasestorage.app",
-      messagingSenderId: "751106178257",
-      measurementId: "",
-      oAuthClientId: "751106178257-j39je0h5d4lqvjpaji9sgmgdl85tmksc.apps.googleusercontent.com",
+      projectId: "movie-portal-apk",
+      appId: "1:611285229482:web:dea92bb10c491dc2fd55d3",
+      apiKey: "AIzaSyCD4iG7zIZaZ5YKrlDgqs6K8lFXFn0oUVU",
+      authDomain: "movie-portal-apk.firebaseapp.com",
+      firestoreDatabaseId: "(default)",
+      storageBucket: "movie-portal-apk.firebasestorage.app",
+      messagingSenderId: "611285229482",
+      measurementId: "G-GKWFWYTDBL",
+      oAuthClientId: "611285229482-k60afve5fpm6dgv2cetus3lj27umhuc5.apps.googleusercontent.com",
       recaptchaSiteKey: ""
     };
   }
@@ -287,6 +287,7 @@ var init_firestoreQuotaService = __esm({
 // src/firebase.ts
 import { initializeApp as initializeApp2 } from "firebase/app";
 import { getAuth as getAuth2 } from "firebase/auth";
+import { getStorage } from "firebase/storage";
 import {
   doc,
   getDocFromServer,
@@ -299,23 +300,37 @@ function createFirestoreInstance() {
   const transportSettings = isBrowser ? { experimentalForceLongPolling: true, ignoreUndefinedProperties: true } : { ignoreUndefinedProperties: true };
   if (isBrowser) {
     try {
-      return initializeFirestore(
+      return databaseId2 ? initializeFirestore(
         app2,
         {
           ...transportSettings,
           localCache: memoryLocalCache()
         },
         databaseId2
-      );
+      ) : initializeFirestore(app2, {
+        ...transportSettings,
+        localCache: memoryLocalCache()
+      });
     } catch {
       return databaseId2 ? getFirestore2(app2, databaseId2) : getFirestore2(app2);
     }
   }
   try {
-    return initializeFirestore(app2, transportSettings, databaseId2);
+    return databaseId2 ? initializeFirestore(app2, transportSettings, databaseId2) : initializeFirestore(app2, transportSettings);
   } catch {
     return databaseId2 ? getFirestore2(app2, databaseId2) : getFirestore2(app2);
   }
+}
+function getFirebaseDiagnosticInfo() {
+  return {
+    runtimeOrigin: typeof window !== "undefined" ? window.location.origin : "server",
+    runtimeHostname: typeof window !== "undefined" ? window.location.hostname : "server",
+    projectId: String(app2.options.projectId || firebase_applet_config_default.projectId || ""),
+    authDomain: String(app2.options.authDomain || firebase_applet_config_default.authDomain || ""),
+    firestoreDatabaseId: String(firebase_applet_config_default.firestoreDatabaseId || "(default)"),
+    storageBucket: String(app2.options.storageBucket || firebase_applet_config_default.storageBucket || ""),
+    appId: String(app2.options.appId || firebase_applet_config_default.appId || "")
+  };
 }
 async function testConnection() {
   if (typeof window === "undefined") return;
@@ -328,14 +343,15 @@ async function testConnection() {
   } catch {
   }
 }
-var app2, config, databaseId2, db, auth;
+var app2, config, rawDatabaseId, databaseId2, db, auth, storage;
 var init_firebase = __esm({
   "src/firebase.ts"() {
     init_firebase_applet_config();
     init_firestoreQuotaService();
     app2 = initializeApp2(firebase_applet_config_default);
     config = firebase_applet_config_default;
-    databaseId2 = config.firestoreDatabaseId || void 0;
+    rawDatabaseId = String(config.firestoreDatabaseId || "").trim();
+    databaseId2 = rawDatabaseId && rawDatabaseId !== "(default)" ? rawDatabaseId : void 0;
     if (typeof window !== "undefined" && window.indexedDB && !isFirestoreWriteAllowed()) {
       try {
         if (window.indexedDB.databases) {
@@ -354,8 +370,20 @@ var init_firebase = __esm({
       } catch {
       }
     }
+    if (typeof window !== "undefined") {
+      const diag = getFirebaseDiagnosticInfo();
+      console.info("[Firebase Auth Diagnostics]", {
+        runtimeOrigin: diag.runtimeOrigin,
+        runtimeHostname: diag.runtimeHostname,
+        projectId: diag.projectId,
+        authDomain: diag.authDomain,
+        firestoreDatabaseId: diag.firestoreDatabaseId,
+        storageBucket: diag.storageBucket
+      });
+    }
     db = createFirestoreInstance();
     auth = getAuth2(app2);
+    storage = getStorage(app2);
     testConnection();
   }
 });
@@ -931,9 +959,13 @@ init_firebase_applet_config();
 import { initializeApp, getApps, getApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
-var projectId = process.env.FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId || "movie-portal-hub-apk";
-var app = getApps().length === 0 ? initializeApp({ projectId }) : getApp();
-var databaseId = firebase_applet_config_default.firestoreDatabaseId;
+var projectId = firebase_applet_config_default.projectId || process.env.FIREBASE_PROJECT_ID || "movie-portal-apk";
+var app = getApps().length === 0 ? initializeApp({
+  projectId,
+  storageBucket: firebase_applet_config_default.storageBucket || void 0
+}) : getApp();
+var rawDbId = String(firebase_applet_config_default.firestoreDatabaseId || "").trim();
+var databaseId = rawDbId && rawDbId !== "(default)" ? rawDbId : void 0;
 var adminAuth = getAuth(app);
 var adminDb = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
 
@@ -1233,6 +1265,682 @@ async function fetchWikipediaFilmDetail(wikiId) {
     console.warn("[wikipediaMetadata] detail error:", err);
     return null;
   }
+}
+
+// src/server/movieEnrichment.ts
+var ENRICH_CACHE = /* @__PURE__ */ new Map();
+var PERSON_CACHE = /* @__PURE__ */ new Map();
+var CACHE_TTL_MS = 12 * 60 * 60 * 1e3;
+function getOmdbApiKey() {
+  const custom = process.env.OMDB_API_KEY || process.env.VITE_OMDB_API_KEY;
+  return custom && custom.trim().length > 0 ? custom.trim() : "trilogy";
+}
+function normalizeNameKey(name) {
+  return String(name || "").toLowerCase().replace(/\([^)]*\)/g, "").replace(/[^a-z0-9]/g, "");
+}
+function mapAgeRatingInfo(rawRated) {
+  const code = String(rawRated || "").trim().toUpperCase();
+  if (!code || code === "N/A" || code === "NOT RATED" || code === "UNRATED") {
+    return { ageRating: "", ageLabel: "", ageAdvisory: "" };
+  }
+  if (code === "G" || code === "TV-G" || code === "U") {
+    return { ageRating: code, ageLabel: "All Ages", ageAdvisory: "Suitable for all audiences." };
+  }
+  if (code === "PG" || code === "TV-PG" || code === "TV-Y7") {
+    return {
+      ageRating: code,
+      ageLabel: "age 8+",
+      ageAdvisory: "Parental guidance suggested for younger children."
+    };
+  }
+  if (code === "PG-13" || code === "12A" || code === "12" || code === "UA" || code === "U/A 13+") {
+    return {
+      ageRating: code,
+      ageLabel: "age 13+",
+      ageAdvisory: "Parents strongly cautioned; some material may be inappropriate for children under 13."
+    };
+  }
+  if (code === "TV-14" || code === "14+" || code === "15") {
+    return {
+      ageRating: code,
+      ageLabel: "age 14+",
+      ageAdvisory: "Contains intense action, strong language, or mature themes unsuitable for children under 14."
+    };
+  }
+  if (code === "R" || code === "TV-MA" || code === "18" || code === "A" || code === "NC-17") {
+    return {
+      ageRating: code,
+      ageLabel: code === "R" ? "age 17+" : "age 18+",
+      ageAdvisory: "Restricted to mature audiences due to strong violence, language, or adult themes."
+    };
+  }
+  return {
+    ageRating: code,
+    ageLabel: code,
+    ageAdvisory: `Official classification: ${code}`
+  };
+}
+function normalizeCommonsImage(url) {
+  const trimmed = String(url || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("Special:FilePath/")) {
+    const https2 = trimmed.replace(/^http:\/\//i, "https://");
+    return https2.includes("?") ? https2 : `${https2}?width=400`;
+  }
+  return trimmed.replace(/^http:\/\//i, "https://");
+}
+var WIKI_HEADERS = {
+  Accept: "application/json",
+  "User-Agent": "MoviePortalHub/3.5 (https://github.com/Sivobob/-Movie-Portal-Hub)"
+};
+function stripNestedTemplates(input) {
+  let out = String(input || "").replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, "").replace(/<ref[^/]*\/>/gi, "").replace(/<sup[^>]*>[\s\S]*?<\/sup>/gi, "").replace(/<!--[\s\S]*?-->/g, "");
+  for (let pass = 0; pass < 6; pass++) {
+    const next = out.replace(/\{\{(?:nowrap|small|abbr)\s*\|([^}|]+)\}\}/gi, "$1").replace(/\{\{[^{}]*\}\}/g, "");
+    if (next === out) break;
+    out = next;
+  }
+  return out.replace(/\{\{|\}\}/g, "");
+}
+function cleanWikiText(raw) {
+  return stripNestedTemplates(raw).replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1").replace(/''+/g, "").replace(/&nbsp;/g, " ").replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/\(\s*\)/g, "").replace(/\s+/g, " ").trim();
+}
+function splitWikiListField(raw) {
+  if (!raw) return [];
+  const prep = String(raw || "").replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, "").replace(/<ref[^/]*\/>/gi, "").replace(/<!--[\s\S]*?-->/g, "").replace(/\{\{\s*(?:Plainlist|Plain list|Unbulleted list|Ubl|Indented plainlist|Flatlist|Hlist)\s*\|?/gi, "\n").replace(/<br\s*\/?>/gi, "\n");
+  const cleaned = stripNestedTemplates(prep).replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, "$1").replace(/''+/g, "").replace(/^\s*[*•|]+\s*/gm, "");
+  return cleaned.split(/\n|,|\|/).map((s) => s.replace(/\([^)]*\)/g, "").trim()).filter(
+    (s) => s.length > 2 && !s.endsWith(":") && !s.includes(":") && !/^[),.;:!?'"-]/.test(s) && !/^(?:unknown|various|none|n\/a|songs?|score|soundtrack|background score|music|lyrics)$/i.test(s)
+  );
+}
+function extractInfoboxField2(wikitext, fieldName) {
+  const regex = new RegExp(
+    `\\|\\s*${fieldName}\\s*=\\s*([\\s\\S]*?)(?=\\n\\s*\\|\\s*[a-zA-Z0-9_]+\\s*=|\\n\\s*\\}\\}|$)`,
+    "i"
+  );
+  const m = wikitext.match(regex);
+  return m ? m[1].trim() : "";
+}
+function parseCastSectionWikitext(wikitext) {
+  const results = [];
+  const seen = /* @__PURE__ */ new Set();
+  const normalized = String(wikitext || "").replace(/\{\{\s*(?:castlist|cast list|col-begin|col-break|col-end|div col|div col end|columns-list|plainlist|unbulleted list|ubl)[^|\n]*\|?/gi, "\n").replace(/<br\s*\/?>/gi, "\n");
+  const lines = normalized.split("\n");
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/^\s*[*#:;|]+\s*/, "").trim();
+    if (!line || line.startsWith("=") || line.startsWith("}}") || line.startsWith("{|") || line.startsWith("|-") || line.startsWith("|}") || line.startsWith("!") || /wikitable|class=|colspan=|rowspan=/i.test(line) || line.startsWith("[[File:") || line.startsWith("[[Image:")) {
+      continue;
+    }
+    const strippedLine = cleanWikiText(line).replace(/\(\s*,*\s*\)/g, "").trim();
+    if (!strippedLine || /^[),.;:!?\-"']/.test(strippedLine)) continue;
+    const sepMatch = strippedLine.match(/^(.+?)\s+(?:as|–|—|-|:)\s+(.+)$/i);
+    const actorRaw = sepMatch ? sepMatch[1] : strippedLine;
+    const charRaw = sepMatch ? sepMatch[2] : "";
+    if (!sepMatch && !rawLine.trim().startsWith("*") && strippedLine.split(/\s+/).length > 5) {
+      continue;
+    }
+    if (sepMatch && actorRaw.split(/\s+/).length > 6) {
+      continue;
+    }
+    const actor = actorRaw.replace(/[,.;:]+$/, "").trim();
+    const character = charRaw.split(",")[0].replace(/\[.*?\]/g, "").replace(/\(\s*\)/g, "").replace(/[.,;]+$/, "").trim();
+    if (!actor || actor.length < 3 || actor.length > 55) continue;
+    if (/^[),.;:!?'"-]/.test(actor) || actor.endsWith(":")) continue;
+    if (/^(?:cast|main cast|supporting|cameo|voice|voices|references|see also|notes|uncredited)$/i.test(actor)) continue;
+    const key = normalizeNameKey(actor);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    results.push({
+      name: actor,
+      character: character.slice(0, 70)
+    });
+    if (results.length >= 60) break;
+  }
+  return results;
+}
+async function fetchWikipediaPersonThumbnails(names) {
+  const map = /* @__PURE__ */ new Map();
+  const uniqueNames = Array.from(new Set(names.map((n) => n.trim()).filter(Boolean))).slice(0, 70);
+  if (uniqueNames.length === 0) return map;
+  const chunks = [];
+  for (let i = 0; i < uniqueNames.length; i += 45) {
+    chunks.push(uniqueNames.slice(i, i + 45));
+  }
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      try {
+        const titlesParam = chunk.join("|");
+        const url = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(titlesParam)}&prop=pageimages&piprop=thumbnail&pithumbsize=400&pilicense=any&redirects=1&origin=*&format=json`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5e3);
+        const res = await fetch(url, {
+          signal: ctrl.signal,
+          headers: WIKI_HEADERS
+        }).finally(() => clearTimeout(timer));
+        if (!res.ok) return;
+        const json = await res.json();
+        const normMap = /* @__PURE__ */ new Map();
+        for (const n of json?.query?.normalized || []) {
+          normMap.set(n.to, n.from);
+        }
+        const redirectMap = /* @__PURE__ */ new Map();
+        for (const r of json?.query?.redirects || []) {
+          redirectMap.set(r.to, normMap.get(r.from) || r.from);
+        }
+        const pages = Object.values(json?.query?.pages || {});
+        for (const page of pages) {
+          const thumb = String(page?.thumbnail?.source || "").replace(/[?&]utm_[^&]+/g, "").trim();
+          if (!thumb) continue;
+          const pageTitle = String(page?.title || "").trim();
+          const originalName = redirectMap.get(pageTitle) || normMap.get(pageTitle) || pageTitle;
+          map.set(normalizeNameKey(pageTitle), thumb);
+          map.set(normalizeNameKey(originalName), thumb);
+        }
+      } catch {
+      }
+    })
+  );
+  return map;
+}
+async function fetchWikidataByImdb(imdbId) {
+  if (!/^tt\d+$/i.test(imdbId)) return null;
+  const sparql = `
+SELECT ?roleType ?personLabel ?charLabel ?img ?ord WHERE {
+  ?film wdt:P345 "${imdbId}" .
+  {
+    ?film p:P161 ?stmt .
+    ?stmt ps:P161 ?person .
+    BIND("cast" AS ?roleType)
+    OPTIONAL { ?stmt pq:P453 ?char . }
+    OPTIONAL { ?stmt pq:P1545 ?ord . }
+    OPTIONAL { ?person wdt:P18 ?img . }
+  } UNION {
+    VALUES (?prop ?roleType) {
+      (wdt:P57 "Director")
+      (wdt:P58 "Writer")
+      (wdt:P162 "Producer")
+      (wdt:P86 "Music Composer")
+      (wdt:P344 "Cinematographer")
+      (wdt:P1040 "Editor")
+    }
+    ?film ?prop ?person .
+    OPTIONAL { ?person wdt:P18 ?img . }
+  }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+}
+LIMIT 90
+  `.trim();
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5500);
+    const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`;
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: {
+        Accept: "application/sparql-results+json",
+        "User-Agent": "MoviePortalHub/3.5 (https://github.com/Sivobob/-Movie-Portal-Hub)"
+      }
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return null;
+    const json = await res.json();
+    const rows = Array.isArray(json?.results?.bindings) ? json.results.bindings : [];
+    const castRaw = [];
+    const castSeen = /* @__PURE__ */ new Set();
+    const crewMap = /* @__PURE__ */ new Map();
+    for (const row of rows) {
+      const roleType = String(row.roleType?.value || "").trim();
+      const name = String(row.personLabel?.value || "").trim();
+      if (!name || /^Q\d+$/.test(name)) continue;
+      const photoUrl = normalizeCommonsImage(row.img?.value || "");
+      if (roleType === "cast") {
+        const key = normalizeNameKey(name);
+        if (!key || castSeen.has(key)) continue;
+        castSeen.add(key);
+        const charRaw = String(row.charLabel?.value || "").trim();
+        const character = /^Q\d+$/.test(charRaw) ? "" : charRaw;
+        const ord = parseInt(String(row.ord?.value || "9999"), 10);
+        castRaw.push({
+          name,
+          character,
+          photoUrl,
+          ord: Number.isFinite(ord) ? ord : 9999
+        });
+      } else if (roleType) {
+        const key = normalizeNameKey(name);
+        if (!key) continue;
+        const existing = crewMap.get(key);
+        if (existing) {
+          existing.roles.add(roleType);
+          if (!existing.photoUrl && photoUrl) existing.photoUrl = photoUrl;
+        } else {
+          crewMap.set(key, { name, roles: /* @__PURE__ */ new Set([roleType]), photoUrl });
+        }
+      }
+    }
+    castRaw.sort((a, b) => a.ord - b.ord);
+    const cast = castRaw.map(({ name, character, photoUrl }) => ({
+      name,
+      character,
+      photoUrl
+    }));
+    const crew = Array.from(crewMap.values()).map((c) => ({
+      name: c.name,
+      role: Array.from(c.roles).join(" / "),
+      photoUrl: c.photoUrl
+    }));
+    return { cast, crew };
+  } catch {
+    return null;
+  }
+}
+async function fetchWikipediaRichCastAndCrew(title, year) {
+  const cleanTitle = String(title || "").replace(/\(\d{4}\)/g, "").trim();
+  if (!cleanTitle) return null;
+  try {
+    const yearStr = year ? String(year).slice(0, 4) : "";
+    const searchQ = yearStr ? `${cleanTitle} ${yearStr} film OR series` : `${cleanTitle} film OR series`;
+    const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(searchQ)}&gsrlimit=6&prop=description|extracts&exintro=1&explaintext=1&exchars=400&origin=*&format=json`;
+    const ctrl1 = new AbortController();
+    const timer1 = setTimeout(() => ctrl1.abort(), 5e3);
+    const searchRes = await fetch(searchUrl, {
+      signal: ctrl1.signal,
+      headers: WIKI_HEADERS
+    }).finally(() => clearTimeout(timer1));
+    if (!searchRes.ok) return null;
+    const searchData = await searchRes.json();
+    const pages = Object.values(searchData?.query?.pages || {});
+    if (pages.length === 0) return null;
+    const titleWords = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter((w) => w.length >= 2);
+    let bestPage = null;
+    let bestScore = -1;
+    for (const p of pages) {
+      const pTitle = String(p.title || "");
+      const pDesc = String(p.description || "");
+      const pExt = String(p.extract || "");
+      const combined = `${pTitle} ${pDesc} ${pExt.slice(0, 220)}`.toLowerCase();
+      if (/^(list of|soundtrack|discography|characters in)/i.test(pTitle)) continue;
+      const isMedia = /\b(film|movie|television series|tv series|web series|miniseries|anime)\b/i.test(combined);
+      if (!isMedia) continue;
+      let score = 0;
+      const pTitleLow = pTitle.toLowerCase();
+      for (const w of titleWords) {
+        if (pTitleLow.includes(w)) score += 3;
+      }
+      if (yearStr && combined.includes(yearStr)) score += 4;
+      if (pTitleLow.replace(/\s*\([^)]*\)/g, "").trim() === cleanTitle.toLowerCase()) score += 5;
+      if (score > bestScore) {
+        bestScore = score;
+        bestPage = p;
+      }
+    }
+    if (!bestPage?.title) return null;
+    const pageTitle = String(bestPage.title);
+    const [sectionsJson, sec0Json] = await Promise.all([
+      fetch(
+        `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(pageTitle)}&prop=sections&origin=*&format=json`,
+        { headers: WIKI_HEADERS }
+      ).then((r) => r.ok ? r.json() : null).catch(() => null),
+      fetch(
+        `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(pageTitle)}&section=0&prop=wikitext&origin=*&format=json`,
+        { headers: WIKI_HEADERS }
+      ).then((r) => r.ok ? r.json() : null).catch(() => null)
+    ]);
+    const sections = Array.isArray(sectionsJson?.parse?.sections) ? sectionsJson.parse.sections : [];
+    const castSec = sections.find((s) => /^(cast|voice cast|cast and characters|starring)$/i.test(String(s.line || "").trim()));
+    const receptionSec = sections.find((s) => /^(reception|critical response|critical reception|reviews)$/i.test(String(s.line || "").trim()));
+    const [castSecJson, receptionSecJson] = await Promise.all([
+      castSec?.index ? fetch(
+        `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(pageTitle)}&section=${encodeURIComponent(castSec.index)}&prop=wikitext&origin=*&format=json`,
+        { headers: WIKI_HEADERS }
+      ).then((r) => r.ok ? r.json() : null).catch(() => null) : Promise.resolve(null),
+      receptionSec?.index ? fetch(
+        `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(pageTitle)}&section=${encodeURIComponent(receptionSec.index)}&prop=wikitext&origin=*&format=json`,
+        { headers: WIKI_HEADERS }
+      ).then((r) => r.ok ? r.json() : null).catch(() => null) : Promise.resolve(null)
+    ]);
+    const infoboxWikitext = String(sec0Json?.parse?.wikitext?.["*"] || "");
+    const castWikitext = String(castSecJson?.parse?.wikitext?.["*"] || "");
+    const receptionWikitext = String(receptionSecJson?.parse?.wikitext?.["*"] || "");
+    let rottenTomatoes;
+    if (receptionWikitext) {
+      const rtMatch = receptionWikitext.match(/Rotten Tomatoes[^.]{0,160}?\b(\d{1,3})%/i);
+      if (rtMatch) {
+        const pct = parseInt(rtMatch[1], 10);
+        if (pct >= 0 && pct <= 100) rottenTomatoes = `${pct}%`;
+      }
+    }
+    const castItems = castWikitext ? parseCastSectionWikitext(castWikitext) : [];
+    const infoboxStars = splitWikiListField(extractInfoboxField2(infoboxWikitext, "starring"));
+    const seenCast = new Set(castItems.map((c) => normalizeNameKey(c.name)));
+    for (const star of infoboxStars) {
+      const k = normalizeNameKey(star);
+      if (k && !seenCast.has(k)) {
+        seenCast.add(k);
+        castItems.push({ name: star, character: "" });
+      }
+    }
+    const crewMap = /* @__PURE__ */ new Map();
+    const addCrewRole = (fieldNames, roleLabel) => {
+      for (const f of fieldNames) {
+        const names = splitWikiListField(extractInfoboxField2(infoboxWikitext, f));
+        for (const n of names) {
+          const k = normalizeNameKey(n);
+          if (!k) continue;
+          const existing = crewMap.get(k);
+          if (existing) existing.roles.add(roleLabel);
+          else crewMap.set(k, { name: n, roles: /* @__PURE__ */ new Set([roleLabel]) });
+        }
+      }
+    };
+    addCrewRole(["director"], "Director");
+    addCrewRole(["writer", "screenplay"], "Writer");
+    addCrewRole(["story"], "Story");
+    addCrewRole(["producer"], "Producer");
+    addCrewRole(["music", "composer"], "Music Composer");
+    addCrewRole(["cinematography"], "Cinematographer");
+    addCrewRole(["editing"], "Editor");
+    const directors = splitWikiListField(extractInfoboxField2(infoboxWikitext, "director"));
+    const rawRuntime = extractInfoboxField2(infoboxWikitext, "runtime");
+    const rtM = rawRuntime.match(/(\d{2,3})\s*(?:min|minutes)/i);
+    return {
+      cast: castItems.map((c) => ({ ...c, photoUrl: "" })),
+      crew: Array.from(crewMap.values()).map((c) => ({
+        name: c.name,
+        role: Array.from(c.roles).join(" / "),
+        photoUrl: ""
+      })),
+      rottenTomatoes,
+      runtime: rtM ? `${rtM[1]} min` : void 0,
+      description: String(bestPage.extract || "").trim() || void 0,
+      director: directors.length > 0 ? directors.join(", ") : void 0
+    };
+  } catch {
+    return null;
+  }
+}
+async function fetchTvMazeDetails(title) {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const res = await fetch(
+      `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(title)}&embed[]=cast&embed[]=crew`,
+      { signal: ctrl.signal, headers: { Accept: "application/json" } }
+    ).finally(() => clearTimeout(timer));
+    if (!res.ok) return null;
+    const data = await res.json();
+    const castArr = Array.isArray(data?._embedded?.cast) ? data._embedded.cast : [];
+    const crewArr = Array.isArray(data?._embedded?.crew) ? data._embedded.crew : [];
+    const cast = [];
+    const seenC = /* @__PURE__ */ new Set();
+    for (const c of castArr) {
+      const name = String(c?.person?.name || "").trim();
+      const k = normalizeNameKey(name);
+      if (!name || !k || seenC.has(k)) continue;
+      seenC.add(k);
+      cast.push({
+        name,
+        character: String(c?.character?.name || "").trim(),
+        photoUrl: String(c?.person?.image?.medium || c?.person?.image?.original || "").trim()
+      });
+    }
+    const crewMap = /* @__PURE__ */ new Map();
+    for (const cr of crewArr) {
+      const name = String(cr?.person?.name || "").trim();
+      const role = String(cr?.type || "").trim();
+      const k = normalizeNameKey(name);
+      if (!name || !role || !k) continue;
+      const photo = String(cr?.person?.image?.medium || cr?.person?.image?.original || "").trim();
+      const ex = crewMap.get(k);
+      if (ex) {
+        ex.roles.add(role);
+        if (!ex.photoUrl && photo) ex.photoUrl = photo;
+      } else {
+        crewMap.set(k, { name, roles: /* @__PURE__ */ new Set([role]), photoUrl: photo });
+      }
+    }
+    const summary = String(data?.summary || "").replace(/<[^>]+>/g, "").trim();
+    const ratingVal = Number(data?.rating?.average || 0);
+    return {
+      cast,
+      crew: Array.from(crewMap.values()).map((x) => ({
+        name: x.name,
+        role: Array.from(x.roles).join(" / "),
+        photoUrl: x.photoUrl
+      })),
+      score: ratingVal > 0 ? ratingVal.toFixed(1) : void 0,
+      runtime: data?.averageRuntime ? `${data.averageRuntime} min` : void 0,
+      genre: Array.isArray(data?.genres) && data.genres.length > 0 ? data.genres.join(", ") : void 0,
+      description: summary || void 0,
+      language: data?.language || void 0
+    };
+  } catch {
+    return null;
+  }
+}
+async function enrichMovieMetadata(params) {
+  const rawImdb = String(params.imdbId || "").trim();
+  const cleanImdb = /^tt\d+$/i.test(rawImdb) ? rawImdb.toLowerCase() : "";
+  const cleanTitle = String(params.title || "").replace(/\(\d{4}\)/g, "").trim();
+  const yearNum = parseInt(String(params.year || "").slice(0, 4), 10);
+  const yearStr = Number.isFinite(yearNum) && yearNum >= 1900 ? String(yearNum) : "";
+  const contentType = String(params.type || "").toLowerCase();
+  const cacheKey = `${cleanImdb}::${cleanTitle.toLowerCase()}::${yearStr}::${contentType}`;
+  const cached = ENRICH_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.storedAt < CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const omdbKey = getOmdbApiKey();
+  const fetchOmdb = async () => {
+    const urls = [];
+    if (cleanImdb) {
+      urls.push(`https://www.omdbapi.com/?apikey=${encodeURIComponent(omdbKey)}&i=${encodeURIComponent(cleanImdb)}&plot=full`);
+    }
+    if (cleanTitle) {
+      if (yearStr) {
+        urls.push(
+          `https://www.omdbapi.com/?apikey=${encodeURIComponent(omdbKey)}&t=${encodeURIComponent(cleanTitle)}&y=${encodeURIComponent(yearStr)}&plot=full`
+        );
+      }
+      urls.push(
+        `https://www.omdbapi.com/?apikey=${encodeURIComponent(omdbKey)}&t=${encodeURIComponent(cleanTitle)}&plot=full`
+      );
+    }
+    for (const u of urls) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5e3);
+        const r = await fetch(u, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+        if (!r.ok) continue;
+        const j = await r.json();
+        if (j && j.Response === "True") return j;
+      } catch {
+      }
+    }
+    return null;
+  };
+  const isSeriesType = contentType.includes("series") || contentType.includes("tv");
+  const [omdbData, wikiData, directWikidata, tvMazeData] = await Promise.all([
+    fetchOmdb(),
+    cleanTitle ? fetchWikipediaRichCastAndCrew(cleanTitle, yearStr) : Promise.resolve(null),
+    cleanImdb ? fetchWikidataByImdb(cleanImdb) : Promise.resolve(null),
+    isSeriesType && cleanTitle ? fetchTvMazeDetails(cleanTitle) : Promise.resolve(null)
+  ]);
+  const resolvedImdbId = cleanImdb || (omdbData?.imdbID ? String(omdbData.imdbID).toLowerCase() : "");
+  const wikidataData = directWikidata || (resolvedImdbId && !cleanImdb ? await fetchWikidataByImdb(resolvedImdbId) : null);
+  const ratings = {};
+  if (omdbData?.imdbRating && omdbData.imdbRating !== "N/A") {
+    ratings.imdb = String(omdbData.imdbRating).trim();
+  }
+  if (Array.isArray(omdbData?.Ratings)) {
+    for (const r of omdbData.Ratings) {
+      const src = String(r?.Source || "");
+      const val = String(r?.Value || "").trim();
+      if (!val || val === "N/A") continue;
+      if (src.includes("Rotten Tomatoes")) ratings.rottenTomatoes = val;
+      else if (src.includes("Metacritic")) ratings.metacritic = val.split("/")[0];
+      else if (src.includes("Internet Movie Database") && !ratings.imdb) {
+        ratings.imdb = val.split("/")[0];
+      }
+    }
+  }
+  if (!ratings.rottenTomatoes && wikiData?.rottenTomatoes) {
+    ratings.rottenTomatoes = wikiData.rottenTomatoes;
+  }
+  if (!ratings.metacritic && omdbData?.Metascore && omdbData.Metascore !== "N/A") {
+    ratings.metacritic = String(omdbData.Metascore).trim();
+  }
+  if (tvMazeData?.score) {
+    ratings.seriesScore = tvMazeData.score;
+  }
+  const ageInfo = mapAgeRatingInfo(omdbData?.Rated);
+  const castMap = /* @__PURE__ */ new Map();
+  const addCastList = (items) => {
+    for (const item of items) {
+      const name = String(item.name || "").trim();
+      const key = normalizeNameKey(name);
+      if (!name || !key || name.length < 2) continue;
+      const existing = castMap.get(key);
+      if (existing) {
+        if (!existing.character && item.character) existing.character = item.character;
+        if (!existing.photoUrl && item.photoUrl) existing.photoUrl = item.photoUrl;
+      } else {
+        castMap.set(key, {
+          name,
+          character: String(item.character || "").trim(),
+          photoUrl: String(item.photoUrl || "").trim()
+        });
+      }
+    }
+  };
+  if (isSeriesType && tvMazeData?.cast && tvMazeData.cast.length > 0) {
+    addCastList(tvMazeData.cast);
+  }
+  if (wikiData?.cast) addCastList(wikiData.cast);
+  if (wikidataData?.cast) addCastList(wikidataData.cast);
+  if (!isSeriesType && tvMazeData?.cast) addCastList(tvMazeData.cast);
+  if (omdbData?.Actors && omdbData.Actors !== "N/A") {
+    addCastList(
+      String(omdbData.Actors).split(",").map((n) => ({ name: n.trim(), character: "", photoUrl: "" }))
+    );
+  }
+  if (params.fallbackCast) {
+    addCastList(
+      String(params.fallbackCast).split(/[,/|]/).map((n) => ({ name: n.trim(), character: "", photoUrl: "" }))
+    );
+  }
+  const crewMap = /* @__PURE__ */ new Map();
+  const addCrewItem = (nameRaw, roleRaw, photoRaw = "") => {
+    const name = String(nameRaw || "").replace(/\([^)]*\)/g, "").trim();
+    const role = String(roleRaw || "").trim();
+    const key = normalizeNameKey(name);
+    if (!name || !role || !key || /^n\/a$/i.test(name)) return;
+    const ex = crewMap.get(key);
+    if (ex) {
+      role.split("/").map((s) => s.trim()).filter(Boolean).forEach((r) => ex.roles.add(r));
+      if (!ex.photoUrl && photoRaw) ex.photoUrl = photoRaw;
+    } else {
+      crewMap.set(key, {
+        name,
+        roles: new Set(
+          role.split("/").map((s) => s.trim()).filter(Boolean)
+        ),
+        photoUrl: photoRaw
+      });
+    }
+  };
+  for (const c of wikidataData?.crew || []) addCrewItem(c.name, c.role, c.photoUrl);
+  for (const c of wikiData?.crew || []) addCrewItem(c.name, c.role, c.photoUrl);
+  for (const c of tvMazeData?.crew || []) addCrewItem(c.name, c.role, c.photoUrl);
+  if (omdbData?.Director && omdbData.Director !== "N/A") {
+    String(omdbData.Director).split(",").forEach((d) => addCrewItem(d, "Director"));
+  }
+  if (omdbData?.Writer && omdbData.Writer !== "N/A") {
+    String(omdbData.Writer).split(",").forEach((w) => addCrewItem(w, "Writer"));
+  }
+  if (params.fallbackDirector) {
+    String(params.fallbackDirector).split(",").forEach((d) => addCrewItem(d, "Director"));
+  }
+  const mergedCast = Array.from(castMap.values());
+  const mergedCrew = Array.from(crewMap.values()).map((c) => ({
+    name: c.name,
+    role: Array.from(c.roles).join(" / "),
+    photoUrl: c.photoUrl
+  }));
+  const namesNeedingPhotos = [
+    ...mergedCast.filter((c) => !c.photoUrl).map((c) => c.name),
+    ...mergedCrew.filter((c) => !c.photoUrl).map((c) => c.name)
+  ];
+  if (namesNeedingPhotos.length > 0) {
+    const thumbMap = await fetchWikipediaPersonThumbnails(namesNeedingPhotos);
+    for (const c of mergedCast) {
+      if (!c.photoUrl) {
+        c.photoUrl = thumbMap.get(normalizeNameKey(c.name)) || "";
+      }
+    }
+    for (const cr of mergedCrew) {
+      if (!cr.photoUrl) {
+        cr.photoUrl = thumbMap.get(normalizeNameKey(cr.name)) || "";
+      }
+    }
+  }
+  const director = (omdbData?.Director && omdbData.Director !== "N/A" ? String(omdbData.Director) : "") || wikiData?.director || params.fallbackDirector || "";
+  const result = {
+    imdbId: resolvedImdbId,
+    title: omdbData?.Title || cleanTitle,
+    releaseYear: omdbData?.Year && parseInt(String(omdbData.Year).slice(0, 4), 10) || (Number.isFinite(yearNum) ? yearNum : void 0),
+    runtime: (omdbData?.Runtime && omdbData.Runtime !== "N/A" ? omdbData.Runtime : "") || wikiData?.runtime || tvMazeData?.runtime || void 0,
+    genre: (omdbData?.Genre && omdbData.Genre !== "N/A" ? omdbData.Genre : "") || tvMazeData?.genre || void 0,
+    language: (omdbData?.Language && omdbData.Language !== "N/A" ? omdbData.Language : "") || tvMazeData?.language || void 0,
+    ageRating: ageInfo.ageRating || void 0,
+    ageLabel: ageInfo.ageLabel || void 0,
+    ageAdvisory: ageInfo.ageAdvisory || void 0,
+    director: director || void 0,
+    description: (omdbData?.Plot && omdbData.Plot !== "N/A" ? omdbData.Plot : "") || tvMazeData?.description || wikiData?.description || void 0,
+    posterUrl: omdbData?.Poster && omdbData.Poster !== "N/A" ? upgradePosterUrl(omdbData.Poster, 1080) : void 0,
+    ratings,
+    cast: mergedCast,
+    crew: mergedCrew
+  };
+  ENRICH_CACHE.set(cacheKey, { data: result, storedAt: Date.now() });
+  return result;
+}
+async function fetchPersonDetail(name) {
+  const clean = String(name || "").trim();
+  const key = normalizeNameKey(clean);
+  if (!clean || !key) {
+    return { name: clean, photoUrl: "", summary: "", description: "" };
+  }
+  const cached = PERSON_CACHE.get(key);
+  if (cached && Date.now() - cached.storedAt < CACHE_TTL_MS) {
+    return cached.data;
+  }
+  try {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(clean)}&prop=pageimages|description|extracts|info&inprop=url&exintro=1&explaintext=1&exchars=750&piprop=thumbnail&pithumbsize=500&pilicense=any&redirects=1&origin=*&format=json`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5e3);
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: WIKI_HEADERS
+    }).finally(() => clearTimeout(timer));
+    if (res.ok) {
+      const json = await res.json();
+      const pages = Object.values(json?.query?.pages || {});
+      const page = pages.find((p) => p && p.missing === void 0);
+      if (page) {
+        const result = {
+          name: String(page.title || clean),
+          photoUrl: String(page.thumbnail?.source || "").replace(/[?&]utm_[^&]+/g, ""),
+          summary: String(page.extract || "").trim(),
+          description: String(page.description || "").trim(),
+          wikiUrl: String(page.fullurl || "")
+        };
+        PERSON_CACHE.set(key, { data: result, storedAt: Date.now() });
+        return result;
+      }
+    }
+  } catch {
+  }
+  return { name: clean, photoUrl: "", summary: "", description: "" };
 }
 
 // src/server/metadataRouter.ts
@@ -1639,7 +2347,43 @@ router.get("/detail", async (req, res) => {
   }
   return res.status(result.httpStatus || 404).json({ error: result.error || "Metadata details not found." });
 });
-var ALLOWED_POSTER_HOST_RE = /(?:^|\.)(media-amazon\.com|media-imdb\.com|images-amazon\.com|upload\.wikimedia\.org|image\.tmdb\.org|images\.unsplash\.com|static\.toiimg\.com|mzstatic\.com)$/i;
+router.get("/enrich-movie", async (req, res) => {
+  const imdbId = String(req.query.imdbId || "").trim();
+  const title = String(req.query.title || "").trim();
+  const year = String(req.query.year || "").trim();
+  const type = String(req.query.type || "").trim();
+  const fallbackCast = String(req.query.cast || "").trim();
+  const fallbackDirector = String(req.query.director || "").trim();
+  if (!imdbId && !title) {
+    return res.status(400).json({ error: "imdbId or title query parameter is required" });
+  }
+  try {
+    const data = await enrichMovieMetadata({
+      imdbId,
+      title,
+      year,
+      type,
+      fallbackCast,
+      fallbackDirector
+    });
+    return res.json({ status: "ok", data });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to enrich movie metadata" });
+  }
+});
+router.get("/person", async (req, res) => {
+  const name = String(req.query.name || "").trim();
+  if (!name) {
+    return res.status(400).json({ error: "name query parameter is required" });
+  }
+  try {
+    const data = await fetchPersonDetail(name);
+    return res.json({ status: "ok", data });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to fetch person details" });
+  }
+});
+var ALLOWED_POSTER_HOST_RE = /(?:^|\.)(media-amazon\.com|media-imdb\.com|images-amazon\.com|wikimedia\.org|image\.tmdb\.org|images\.unsplash\.com|static\.toiimg\.com|mzstatic\.com|tvmaze\.com|myanimelist\.net)$/i;
 var posterProxyCache = /* @__PURE__ */ new Map();
 var POSTER_PROXY_TTL_MS = 24 * 60 * 60 * 1e3;
 var MAX_POSTER_PROXY_ENTRIES = 250;
@@ -3745,6 +4489,7 @@ async function resolveBestImdbMatch(parsed) {
 
 // src/server/telegramRouter.ts
 init_firebase();
+init_firebase_applet_config();
 import {
   collection,
   doc as doc2,
@@ -6095,6 +6840,9 @@ router2.get("/subtitles.vtt", async (req, res) => {
   const startSec = Math.max(0, Math.floor(Number(req.query.start) || 0));
   const reqDur = Math.max(0, Math.floor(Number(req.query.dur) || 0));
   const reqLang = String(req.query.lang || "").trim().toLowerCase();
+  const isDownload = String(req.query.download || "") === "1";
+  const rawFilename = String(req.query.filename || "subtitles.vtt").replace(/[^a-zA-Z0-9._ -]/g, "_");
+  const safeFilename = rawFilename.toLowerCase().endsWith(".vtt") ? rawFilename : `${rawFilename}.vtt`;
   if (!urlParam) return res.status(400).send("URL required");
   const isTelegram = urlParam.includes("t.me") || urlParam.includes("telegram.me");
   let targetSubIdx = requestedTrackIdx;
@@ -6147,7 +6895,7 @@ router2.get("/subtitles.vtt", async (req, res) => {
               res.setHeader("X-Subtitle-Codec", trackCodec);
               return res.status(200).send("WEBVTT\n\n");
             }
-            if (windowSec === 0 && entry.docInfo.fileSize > 120 * 1024 * 1024) {
+            if (!isDownload && windowSec === 0 && entry.docInfo.fileSize > 120 * 1024 * 1024) {
               windowSec = 360;
             }
           }
@@ -6161,6 +6909,9 @@ router2.get("/subtitles.vtt", async (req, res) => {
       res.setHeader("Access-Control-Expose-Headers", "X-Subtitle-Status, X-Subtitle-Codec");
       res.setHeader("X-Subtitle-Status", cached.status);
       if (cached.codec) res.setHeader("X-Subtitle-Codec", cached.codec);
+      if (isDownload) {
+        res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}"`);
+      }
       res.setHeader("Cache-Control", "public, max-age=600");
       return res.status(200).send(cached.vtt);
     }
@@ -6234,7 +6985,7 @@ router2.get("/subtitles.vtt", async (req, res) => {
           finish();
         }
       };
-      const timer = setTimeout(killProcGracefully, 35e3);
+      const timer = setTimeout(killProcGracefully, isDownload ? 9e4 : 35e3);
       req.on("close", () => {
         if (!res.writableEnded && !finished) {
           killProcGracefully();
@@ -6269,6 +7020,9 @@ router2.get("/subtitles.vtt", async (req, res) => {
     res.setHeader("Access-Control-Expose-Headers", "X-Subtitle-Status, X-Subtitle-Codec");
     res.setHeader("X-Subtitle-Status", subStatus);
     if (trackCodec) res.setHeader("X-Subtitle-Codec", trackCodec);
+    if (isDownload) {
+      res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}"`);
+    }
     res.setHeader("Cache-Control", hasCues ? "public, max-age=600" : "no-store");
     return res.status(200).send(normalizedVtt);
   } catch {
@@ -9768,6 +10522,9 @@ async function runServerAutoSyncPass(reason) {
     }
   }
 }
+var FS_UPGRADE_PROJECT_ID = String(firebase_applet_config_default.projectId || "movie-portal-apk").trim();
+var FS_UPGRADE_DB_ID = String(firebase_applet_config_default.firestoreDatabaseId || "(default)").trim() || "(default)";
+var FIREBASE_QUOTA_UPGRADE_URL = `https://console.firebase.google.com/project/${FS_UPGRADE_PROJECT_ID}/firestore/databases/${encodeURIComponent(FS_UPGRADE_DB_ID)}/data?openUpgradeDialog=true`;
 function isFirestoreQuotaError(err) {
   return isFirestoreQuotaErrorLike(err);
 }
@@ -11144,6 +11901,7 @@ var videoRouter_default = router3;
 
 // src/server/downloadCastRouter.ts
 init_firebase();
+init_firebase_applet_config();
 import { Router as Router2 } from "express";
 import fs6 from "fs";
 import path5 from "path";
@@ -11243,7 +12001,9 @@ async function fetchLatestGitHubApk() {
   cachedApkInfo.lastChecked = now;
   return cachedApkInfo;
 }
-var FIRESTORE_ADMINS_BASE = "https://firestore.googleapis.com/v1/projects/gen-lang-client-0267042672/databases/ai-studio-movieportalhub-664a3e40-85f3-4758-945e-fd031bdc459f/documents/admins";
+var FS_PROJECT_ID = String(firebase_applet_config_default.projectId || "movie-portal-apk").trim();
+var FS_DATABASE_ID = String(firebase_applet_config_default.firestoreDatabaseId || "(default)").trim() || "(default)";
+var FIRESTORE_ADMINS_BASE = `https://firestore.googleapis.com/v1/projects/${FS_PROJECT_ID}/databases/${FS_DATABASE_ID}/documents/admins`;
 async function updateServerInstallStats(opts) {
   if (!isServerFirestoreWriteAllowed()) return 0;
   try {
@@ -11770,8 +12530,8 @@ function getVapidKeys() {
   if (envPub && envPriv) {
     return { publicKey: envPub, privateKey: envPriv };
   }
-  const projectId2 = firebase_applet_config_default.projectId || "movie-portal-hub";
-  const dbId = firebase_applet_config_default.firestoreDatabaseId || "default";
+  const projectId2 = firebase_applet_config_default.projectId || "movie-portal-apk";
+  const dbId = firebase_applet_config_default.firestoreDatabaseId || "(default)";
   const customSeed = (process.env.VAPID_KEY_SEED || "mp-webpush-vapid-v1").trim();
   const seed = crypto2.createHash("sha256").update(`${projectId2}:${dbId}:${customSeed}`).digest();
   const ecdh = crypto2.createECDH("prime256v1");

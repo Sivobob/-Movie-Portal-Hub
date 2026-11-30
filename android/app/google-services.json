@@ -15,6 +15,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "611285229482-hrkam0ngdqehp2fgsf4ti170pp5kkunf.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.moviebox.stream.app",
+            "certificate_hash": "6146e5b41c847e4f0324991e976346a5a58a8259"
+          }
+        },
+        {
           "client_id": "611285229482-k60afve5fpm6dgv2cetus3lj27umhuc5.apps.googleusercontent.com",
           "client_type": 3
         }

@@ -175,6 +175,7 @@ public class MainActivity extends BridgeActivity {
     private volatile String cachedNativeUpdatePayloadJson = "";
     private volatile String lastPromptedNativeVersion = "";
     private static final String[] LIVE_WEB_CANDIDATES = new String[] {
+        "https://ais-pre-v5uj5rxvcqhxjfo7x5ccyr-835315626292.asia-northeast1.run.app",
         "https://ais-pre-m2icplc2htvi42fgasxogg-755452514312.asia-northeast1.run.app",
         "https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app",
         "https://ais-pre-t4rahxvo4ainugtipwkod7-832989141722.asia-southeast1.run.app",
@@ -720,6 +721,15 @@ public class MainActivity extends BridgeActivity {
                 cookieManager.setAcceptThirdPartyCookies(webView, true);
                 // Crucial for video rendering: LAYER_TYPE_NONE prevents Android GPU SurfaceTexture compositing bugs (audio with black screen)
                 webView.setLayerType(View.LAYER_TYPE_NONE, null);
+                try {
+                    String currentInstalledVer = getInstalledAppVersionNameSafe() + "_" + getInstalledAppVersionCodeSafe();
+                    android.content.SharedPreferences uiPrefs = getSharedPreferences("mp_ui_cache_prefs", MODE_PRIVATE);
+                    String lastUiVer = uiPrefs.getString("last_bundled_ui_ver", "");
+                    if (!currentInstalledVer.equals(lastUiVer)) {
+                        webView.clearCache(true);
+                        uiPrefs.edit().putString("last_bundled_ui_ver", currentInstalledVer).apply();
+                    }
+                } catch (Exception ignored) {}
                 WebSettings settings = webView.getSettings();
                 settings.setJavaScriptEnabled(true);
                 settings.setJavaScriptCanOpenWindowsAutomatically(true);
@@ -957,9 +967,14 @@ public class MainActivity extends BridgeActivity {
 
                     String serverVersion = healthJson.optString("version", "").trim();
                     boolean forceOta = healthJson.optBoolean("forceOta", false);
-                    // Only block older server deployments when forceOta is false
-                    if (!forceOta && !serverVersion.isEmpty() && compareVersionStrings(serverVersion, installedVersion) < 0) {
-                        continue;
+                    final String targetOrigin = baseUrl;
+                    ReleaseNotificationHelper.saveBackendBaseUrl(getApplicationContext(), targetOrigin);
+
+                    // Only override the APK's bundled local UI if a strictly newer server version is published OTA
+                    boolean serverIsStrictlyNewer =
+                        !serverVersion.isEmpty() && compareVersionStrings(serverVersion, installedVersion) > 0;
+                    if (!serverIsStrictlyNewer && !(forceOta && !serverVersion.isEmpty() && compareVersionStrings(serverVersion, installedVersion) >= 0)) {
+                        break;
                     }
 
                     String html = fetchLiveSyncText(baseUrl + "/?_sync=" + System.currentTimeMillis(), 4000);
@@ -967,8 +982,6 @@ public class MainActivity extends BridgeActivity {
                     if (html.contains("accounts.google.com") || html.contains("__cookie_check")) continue;
 
                     final String fingerprint = extractHtmlAssetFingerprint(html, serverVersion);
-                    final String targetOrigin = baseUrl;
-                    ReleaseNotificationHelper.saveBackendBaseUrl(getApplicationContext(), targetOrigin);
 
                     runOnUiThread(() -> {
                         try {
