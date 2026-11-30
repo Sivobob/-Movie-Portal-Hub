@@ -118,14 +118,32 @@ jobs:
 
       - name: Verify Signed Release APK
         run: |
-          if [ ! -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+          APK_RAW="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_RAW" ]; then
             echo "ERROR: Expected signed release APK not found!"
             exit 1
           fi
           APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
+          ZIPALIGN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name zipalign 2>/dev/null | sort -V | tail -n 1)
+
+          if [ -f "android/app/keystores/release.jks" ] && [ -n "${{ secrets.RELEASE_STORE_PASSWORD }}" ] && [ -n "${{ secrets.RELEASE_KEY_ALIAS }}" ] && [ -n "${{ secrets.RELEASE_KEY_PASSWORD }}" ]; then
+            echo "Enforcing dual V1 (JAR) + V2 + V3 APK signing via apksigner..."
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" sign \
+                --ks android/app/keystores/release.jks \
+                --ks-pass "pass:${{ secrets.RELEASE_STORE_PASSWORD }}" \
+                --ks-key-alias "${{ secrets.RELEASE_KEY_ALIAS }}" \
+                --key-pass "pass:${{ secrets.RELEASE_KEY_PASSWORD }}" \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                "$APK_RAW"
+            fi
+          fi
+
           if [ -n "$APKSIGNER" ]; then
             echo "Verifying APK with $APKSIGNER..."
-            "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk
+            "$APKSIGNER" verify --verbose --print-certs "$APK_RAW"
           else
             echo "apksigner not found in $ANDROID_HOME/build-tools, skipping apksigner check"
           fi
