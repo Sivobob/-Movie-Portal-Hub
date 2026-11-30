@@ -894,9 +894,6 @@ export default function HomePage() {
                 </h1>
               </div>
             </div>
-            <span className="text-xs font-semibold text-neutral-400 tabular-nums flex-shrink-0">
-              {categoryMovies.length} {categoryMovies.length === 1 ? 'title' : 'titles'}
-            </span>
           </div>
 
           {/* Purple Category Filter Chips */}
