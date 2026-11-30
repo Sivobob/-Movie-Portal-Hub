@@ -1,0 +1,159 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() 
+        && (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+          request.auth.token.email == 'riteshjaat001100@gmail.com' ||
+          request.auth.token.email == 'adityaantil260@gmail.com' ||
+          request.auth.token.email == 'amandabasladpuriya@gmail.com' ||
+          request.auth.token.email == 'movieboxproapk007711@gmail.com' ||
+          request.auth.token.email == 'movieboxproapp0011@gmail.com' ||
+          (request.auth.token.keys().hasAll(['email_verified']) && request.auth.token.email_verified == true && request.auth.token.email in ['riteshjaat001100@gmail.com', 'adityaantil260@gmail.com', 'amandabasladpuriya@gmail.com', 'movieboxproapk007711@gmail.com', 'movieboxproapp0011@gmail.com'])
+        );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'provider', 'createdAt', 'updatedAt', 'lastLoginAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.email is string
+        && data.email.size() > 0
+        && data.email.size() <= 320
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2048))
+        && (!('provider' in data) || (data.provider is string && data.provider.size() <= 64));
+    }
+
+    function isValidReview(data, userId, movieId) {
+      return data.keys().hasAll(['movieId', 'userId', 'rating'])
+        && data.keys().hasOnly(['movieId', 'userId', 'rating', 'comment', 'userName', 'userAvatar', 'createdAt', 'updatedAt'])
+        && data.movieId is string
+        && data.movieId == movieId
+        && data.userId is string
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.rating is number
+        && data.rating >= 1
+        && data.rating <= 5
+        && (!('comment' in data) || (data.comment is string && data.comment.size() <= 1000))
+        && (!('userName' in data) || (data.userName is string && data.userName.size() <= 120))
+        && (!('userAvatar' in data) || (data.userAvatar is string && data.userAvatar.size() <= 2048));
+    }
+
+    function isValidReport(data, reportId) {
+      return data.keys().hasAll(['userId', 'reason'])
+        && data.keys().hasOnly(['userId', 'reason', 'details', 'movieId', 'createdAt'])
+        && data.userId is string
+        && data.userId == request.auth.uid
+        && data.reason is string
+        && data.reason.size() > 0
+        && data.reason.size() <= 200
+        && (!('details' in data) || (data.details is string && data.details.size() <= 1000))
+        && (!('movieId' in data) || (data.movieId is string && data.movieId.size() <= 128));
+    }
+
+    // Movies collection - Public read for all users, Admin write
+    match /movies/{movieId} {
+      allow get, list: if true;
+      allow write: if isAdmin();
+    }
+
+    // Announcements collection - Public read, Admin write
+    match /announcements/{announcementId} {
+      allow get, list: if true;
+      allow write: if isAdmin();
+    }
+
+    // Admins collection - Admin read/write
+    match /admins/{uid} {
+      allow read, write: if isAdmin();
+    }
+
+    // Remote app configuration - Public read for APK version check, Admin write
+    match /app_config/{configId} {
+      allow get, list: if true;
+      allow write: if isAdmin();
+    }
+
+    // App installed active devices tracking
+    match /app_installs/{deviceId} {
+      allow read, delete: if isAdmin();
+      allow create, update: if isValidId(deviceId) && (isAdmin() || request.resource.data.keys().hasAny(['type', 'deviceId', 'endpoint']));
+    }
+
+    // Authenticated user profile document
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) && request.resource.data.uid == request.auth.uid && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(userId) && request.resource.data.uid == resource.data.uid && isValidUserProfile(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // User playback watched_movies tracking
+    match /users/{userId}/watched_movies/{movieId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // Private user subcollections
+    match /users/{userId}/watch_history/{movieId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/my_list/{movieId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/ratings/{movieId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/likes/{movieId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/user_watched/{movieId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    match /users/{userId}/reviews/{movieId} {
+      allow get, list: if true;
+      allow create: if isOwner(userId) && isValidReview(request.resource.data, userId, movieId);
+      allow update: if isOwner(userId) && isValidReview(request.resource.data, userId, movieId);
+      allow delete: if isOwner(userId) || isAdmin();
+    }
+
+    match /users/{userId}/preferences/{subId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // Content reports submitted by users
+    match /reports/{reportId} {
+      allow read: if isAdmin();
+      allow create: if isSignedIn() && isValidId(reportId) && isValidReport(request.resource.data, reportId);
+      allow update, delete: if isAdmin();
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
