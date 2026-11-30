@@ -118,7 +118,6 @@ function AuthenticatedAppShell() {
       ) : (
         <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip bg-black flex flex-col select-none">
           <Header />
-          <UpdateNotification />
           <ReleaseNotificationBridge />
           <DownloadNotificationBar />
           <main className="flex-1 w-full flex flex-col">
@@ -169,23 +168,31 @@ function AppContent() {
   if (!user) {
     const attempted = `${location.pathname}${location.search || ''}`;
     return (
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route
-          path="*"
-          element={
-            <Navigate
-              to="/login"
-              replace
-              state={attempted && attempted !== '/' ? { from: attempted } : undefined}
-            />
-          }
-        />
-      </Routes>
+      <>
+        <UpdateNotification />
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route
+            path="*"
+            element={
+              <Navigate
+                to="/login"
+                replace
+                state={attempted && attempted !== '/' ? { from: attempted } : undefined}
+              />
+            }
+          />
+        </Routes>
+      </>
     );
   }
 
-  return <AuthenticatedAppShell />;
+  return (
+    <>
+      <UpdateNotification />
+      <AuthenticatedAppShell />
+    </>
+  );
 }
 
 export default function App() {

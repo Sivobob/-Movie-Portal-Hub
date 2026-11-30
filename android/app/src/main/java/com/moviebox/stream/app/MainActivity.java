@@ -48,7 +48,11 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.Manifest;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
@@ -162,10 +166,14 @@ public class MainActivity extends BridgeActivity {
         "https://firestore.googleapis.com/v1/projects/movie-portal-apk/databases/(default)/documents/admins/backend";
     private static final String FIRESTORE_APP_CONFIG_BACKEND_DOC_URL =
         "https://firestore.googleapis.com/v1/projects/movie-portal-apk/databases/(default)/documents/app_config/backend";
+    private static final String FIRESTORE_APP_CONFIG_UPDATE_DOC_URL =
+        "https://firestore.googleapis.com/v1/projects/movie-portal-apk/databases/(default)/documents/app_config/android_update";
     private static final String FIRESTORE_ANDROID_UPDATE_DOC_URL =
         "https://firestore.googleapis.com/v1/projects/movie-portal-apk/databases/(default)/documents/admins/android_update";
     private static final String GITHUB_VERSION_JSON_URL =
         "https://raw.githubusercontent.com/Sivobob/-Movie-Portal-Hub/main/public/version.json";
+    private static final String GITHUB_RELEASES_LATEST_PAGE_URL =
+        "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest";
     private static final String OFFICIAL_APK_DOWNLOAD_URL =
         "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk";
     private volatile boolean webUpdateModalVisible = false;
@@ -1041,6 +1049,52 @@ public class MainActivity extends BridgeActivity {
         return fallbackVal;
     }
 
+    private String fetchLatestGitHubReleaseTag() {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(GITHUB_RELEASES_LATEST_PAGE_URL);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "MoviePortal-AndroidUpdater/3.5");
+            conn.connect();
+            int code = conn.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = conn.getHeaderField("Location");
+                if (loc != null) {
+                    int idx = loc.lastIndexOf("/tag/");
+                    if (idx >= 0) {
+                        String tag = loc.substring(idx + 5).trim();
+                        int qIdx = tag.indexOf('?');
+                        if (qIdx >= 0) tag = tag.substring(0, qIdx);
+                        return tag.replaceFirst("^[vV]", "");
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+        return "";
+    }
+
+    private long computeVersionCodeFromSemver(String ver) {
+        try {
+            String[] parts = ver.replaceFirst("^[vV]", "").split("[^0-9]+");
+            if (parts.length >= 3) {
+                long p0 = Long.parseLong(parts[0]);
+                long p1 = Long.parseLong(parts[1]);
+                long p2 = Long.parseLong(parts[2]);
+                return p0 * 10000L + p1 * 1000L + p2;
+            }
+        } catch (Exception ignored) {}
+        return 0L;
+    }
+
     private void checkNativeAppUpdateAsync(final boolean force) {
         if (nativeUpdateCheckInFlight) return;
         long now = System.currentTimeMillis();
@@ -1065,37 +1119,44 @@ public class MainActivity extends BridgeActivity {
                 String fsMsg = "";
                 boolean fsOk = false;
 
-                try {
-                    String fsRaw = fetchLiveSyncText(FIRESTORE_ANDROID_UPDATE_DOC_URL + "?t=" + System.currentTimeMillis(), 4500);
-                    if (fsRaw != null && fsRaw.contains("fields")) {
-                        JSONObject doc = new JSONObject(fsRaw);
-                        JSONObject f = doc.optJSONObject("fields");
-                        if (f != null) {
-                            fsOk = true;
-                            if (f.optJSONObject("latestVersion") != null) {
-                                fsLatestVer = f.optJSONObject("latestVersion").optString("stringValue", "").trim().replaceFirst("^[vV]", "");
-                            }
-                            if (f.optJSONObject("minimumRequiredVersion") != null) {
-                                fsMinVer = f.optJSONObject("minimumRequiredVersion").optString("stringValue", "").trim().replaceFirst("^[vV]", "");
-                            }
-                            fsLatestCode = parseFirestoreLong(f, "latestVersionCode", 0L);
-                            fsMinCode = parseFirestoreLong(f, "minimumRequiredVersionCode", 0L);
-                            if (f.optJSONObject("isMandatory") != null && f.optJSONObject("isMandatory").has("booleanValue")) {
-                                fsHasMandatory = true;
-                                fsIsMandatory = f.optJSONObject("isMandatory").optBoolean("booleanValue", false);
-                            }
-                            if (f.optJSONObject("apkDownloadUrl") != null) {
-                                fsApkUrl = f.optJSONObject("apkDownloadUrl").optString("stringValue", "").trim();
-                            }
-                            if (fsApkUrl.isEmpty() && f.optJSONObject("apkUrl") != null) {
-                                fsApkUrl = f.optJSONObject("apkUrl").optString("stringValue", "").trim();
-                            }
-                            if (f.optJSONObject("updateMessage") != null) {
-                                fsMsg = f.optJSONObject("updateMessage").optString("stringValue", "").trim();
+                String[] fsUrls = new String[] { FIRESTORE_APP_CONFIG_UPDATE_DOC_URL, FIRESTORE_ANDROID_UPDATE_DOC_URL };
+                for (String fsUrl : fsUrls) {
+                    try {
+                        String fsRaw = fetchLiveSyncText(fsUrl + "?t=" + System.currentTimeMillis(), 4500);
+                        if (fsRaw != null && fsRaw.contains("fields")) {
+                            JSONObject doc = new JSONObject(fsRaw);
+                            JSONObject f = doc.optJSONObject("fields");
+                            if (f != null) {
+                                String candVer = f.optJSONObject("latestVersion") != null
+                                    ? f.optJSONObject("latestVersion").optString("stringValue", "").trim().replaceFirst("^[vV]", "")
+                                    : "";
+                                long candCode = parseFirestoreLong(f, "latestVersionCode", 0L);
+                                if (!fsOk || compareVersionStrings(candVer, fsLatestVer) > 0 || (compareVersionStrings(candVer, fsLatestVer) == 0 && candCode > fsLatestCode)) {
+                                    fsOk = true;
+                                    fsLatestVer = candVer;
+                                    fsLatestCode = candCode;
+                                    fsMinVer = f.optJSONObject("minimumRequiredVersion") != null
+                                        ? f.optJSONObject("minimumRequiredVersion").optString("stringValue", "").trim().replaceFirst("^[vV]", "")
+                                        : "";
+                                    fsMinCode = parseFirestoreLong(f, "minimumRequiredVersionCode", 0L);
+                                    if (f.optJSONObject("isMandatory") != null && f.optJSONObject("isMandatory").has("booleanValue")) {
+                                        fsHasMandatory = true;
+                                        fsIsMandatory = f.optJSONObject("isMandatory").optBoolean("booleanValue", false);
+                                    }
+                                    if (f.optJSONObject("apkDownloadUrl") != null) {
+                                        fsApkUrl = f.optJSONObject("apkDownloadUrl").optString("stringValue", "").trim();
+                                    }
+                                    if (fsApkUrl.isEmpty() && f.optJSONObject("apkUrl") != null) {
+                                        fsApkUrl = f.optJSONObject("apkUrl").optString("stringValue", "").trim();
+                                    }
+                                    if (f.optJSONObject("updateMessage") != null) {
+                                        fsMsg = f.optJSONObject("updateMessage").optString("stringValue", "").trim();
+                                    }
+                                }
                             }
                         }
-                    }
-                } catch (Exception ignored) {}
+                    } catch (Exception ignored) {}
+                }
 
                 // Respect explicit 1.0.0 kill switch in Firestore
                 if (fsOk && "1.0.0".equals(fsMinVer) && fsMinCode <= 1L && (fsLatestVer.isEmpty() || "1.0.0".equals(fsLatestVer))) {
@@ -1128,7 +1189,11 @@ public class MainActivity extends BridgeActivity {
                     }
                 } catch (Exception ignored) {}
 
-                if (!fsOk && !ghOk) return;
+                // Also check live GitHub Releases latest tag via redirect (zero API rate limit)
+                String relTagVer = fetchLatestGitHubReleaseTag();
+                long relTagCode = !relTagVer.isEmpty() ? computeVersionCodeFromSemver(relTagVer) : 0L;
+
+                if (!fsOk && !ghOk && relTagVer.isEmpty()) return;
 
                 String bestLatestVer = fsLatestVer;
                 String bestMinVer = fsMinVer;
@@ -1155,10 +1220,19 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
 
+                if (!relTagVer.isEmpty()) {
+                    int cmpRel = bestLatestVer.isEmpty() ? 1 : compareVersionStrings(relTagVer, bestLatestVer);
+                    if (cmpRel > 0 || (cmpRel == 0 && relTagCode > bestLatestCode)) {
+                        bestLatestVer = relTagVer;
+                        if (relTagCode > 0) bestLatestCode = relTagCode;
+                        bestApkUrl = OFFICIAL_APK_DOWNLOAD_URL;
+                    }
+                }
+
                 if (bestLatestVer.isEmpty()) return;
                 if (bestApkUrl.isEmpty()) bestApkUrl = OFFICIAL_APK_DOWNLOAD_URL;
                 if (bestMsg.isEmpty()) {
-                    bestMsg = "A new Movie Hub update (v" + bestLatestVer + ") is available with smoother playback and live updates.";
+                    bestMsg = "Movie Portal v" + bestLatestVer + " is ready! Download and install directly inside the app.";
                 }
                 if (bestMinVer.isEmpty()) {
                     bestMinVer = bestMandatory ? bestLatestVer : "1.0.0";
@@ -1180,7 +1254,7 @@ public class MainActivity extends BridgeActivity {
                 final JSONObject payload = new JSONObject();
                 payload.put("latestVersion", bestLatestVer);
                 payload.put("minimumRequiredVersion", bestMinVer);
-                payload.put("latestVersionCode", bestLatestCode > 0 ? bestLatestCode : 35329L);
+                payload.put("latestVersionCode", bestLatestCode > 0 ? bestLatestCode : 35348L);
                 payload.put("minimumRequiredVersionCode", bestMinCode);
                 payload.put("isMandatory", mandatoryNeeded);
                 payload.put("apkDownloadUrl", bestApkUrl);
@@ -1242,26 +1316,126 @@ public class MainActivity extends BridgeActivity {
         }
         try {
             lastPromptedNativeVersion = latestVer;
+
+            final int padPx = Math.round(20 * getResources().getDisplayMetrics().density);
+            LinearLayout container = new LinearLayout(this);
+            container.setOrientation(LinearLayout.VERTICAL);
+            container.setPadding(padPx, Math.round(padPx * 0.6f), padPx, Math.round(padPx * 0.5f));
+            container.setBackgroundColor(Color.parseColor("#0e0b16"));
+
+            TextView msgView = new TextView(this);
+            msgView.setText(message);
+            msgView.setTextColor(Color.parseColor("#D4D4D8"));
+            msgView.setTextSize(14f);
+            container.addView(msgView);
+
+            final TextView statusView = new TextView(this);
+            statusView.setTextColor(Color.parseColor("#C084FC"));
+            statusView.setTextSize(13f);
+            statusView.setPadding(0, Math.round(12 * getResources().getDisplayMetrics().density), 0, 8);
+            statusView.setVisibility(View.GONE);
+            container.addView(statusView);
+
+            final ProgressBar progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            progressBar.setMax(100);
+            progressBar.setProgress(0);
+            progressBar.setVisibility(View.GONE);
+            container.addView(progressBar);
+
+            final Button actionBtn = new Button(this);
+            actionBtn.setText("Update App Now (v" + latestVer + ")");
+            actionBtn.setAllCaps(false);
+            actionBtn.setTextColor(Color.WHITE);
+            actionBtn.setBackgroundColor(Color.parseColor("#9333EA"));
+            LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            btnLp.topMargin = Math.round(14 * getResources().getDisplayMetrics().density);
+            actionBtn.setLayoutParams(btnLp);
+            container.addView(actionBtn);
+
             AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle("New Update Available (v" + latestVer + ")")
-                .setMessage(message)
-                .setCancelable(!mandatory)
-                .setPositiveButton("Update App Now", (dialog, which) -> {
-                    startApkDownloadManager(apkUrl);
-                });
+                .setView(container)
+                .setCancelable(!mandatory);
             if (!mandatory) {
-                builder.setNegativeButton("Remind Later", (dialog, which) -> dialog.dismiss());
-            } else {
-                builder.setNeutralButton("Open Download Link", (dialog, which) -> {
-                    try {
-                        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl));
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(intent);
-                    } catch (Exception ignored) {}
-                });
+                builder.setNegativeButton("Later", (dialog, which) -> dialog.dismiss());
             }
-            nativeUpdateDialog = builder.create();
-            nativeUpdateDialog.show();
+
+            final AlertDialog dlg = builder.create();
+            nativeUpdateDialog = dlg;
+
+            final Runnable[] pollTask = new Runnable[1];
+            pollTask[0] = () -> {
+                if (dlg == null || !dlg.isShowing() || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (webUpdateModalVisible) {
+                    try { dlg.dismiss(); } catch (Exception ignored) {}
+                    return;
+                }
+                String st = apkUpdateState;
+                int pct = apkUpdateProgress;
+                String msg = apkUpdateMessage;
+                if ("downloading".equals(st)) {
+                    statusView.setVisibility(View.VISIBLE);
+                    statusView.setTextColor(Color.parseColor("#C084FC"));
+                    statusView.setText(msg != null && !msg.isEmpty() ? msg : ("Downloading update (" + pct + "%)..."));
+                    progressBar.setVisibility(View.VISIBLE);
+                    progressBar.setProgress(Math.max(2, Math.min(100, pct)));
+                    actionBtn.setEnabled(false);
+                    actionBtn.setText("Downloading (" + pct + "%)...");
+                } else if ("permission_required".equals(st)) {
+                    statusView.setVisibility(View.VISIBLE);
+                    statusView.setTextColor(Color.parseColor("#FCD34D"));
+                    statusView.setText(msg);
+                    progressBar.setVisibility(View.GONE);
+                    actionBtn.setEnabled(true);
+                    actionBtn.setText("Allow Install Permission");
+                } else if ("installing".equals(st)) {
+                    statusView.setVisibility(View.VISIBLE);
+                    statusView.setTextColor(Color.parseColor("#34D399"));
+                    statusView.setText(msg);
+                    progressBar.setVisibility(View.GONE);
+                    actionBtn.setEnabled(true);
+                    actionBtn.setText("Tap to Install Update");
+                } else if ("error".equals(st)) {
+                    statusView.setVisibility(View.VISIBLE);
+                    statusView.setTextColor(Color.parseColor("#F87171"));
+                    statusView.setText(msg);
+                    progressBar.setVisibility(View.GONE);
+                    actionBtn.setEnabled(true);
+                    actionBtn.setText("Retry In-App Update");
+                }
+                mainHandler.postDelayed(pollTask[0], 250);
+            };
+
+            actionBtn.setOnClickListener(v -> {
+                if ("permission_required".equals(apkUpdateState)) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        pendingInstallAfterPermission = true;
+                        try {
+                            Intent intent = new Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName())
+                            );
+                            startActivity(intent);
+                        } catch (Exception ignored) {}
+                    }
+                } else if ("installing".equals(apkUpdateState) || "error".equals(apkUpdateState)) {
+                    if (isValidParsedApkPackage(downloadedApkFile)) {
+                        launchApkPackageInstaller(downloadedApkFile);
+                    } else {
+                        startApkDownloadManager(apkUrl);
+                    }
+                } else {
+                    startApkDownloadManager(apkUrl);
+                }
+                mainHandler.post(pollTask[0]);
+            });
+
+            dlg.show();
         } catch (Exception ignored) {}
     }
 

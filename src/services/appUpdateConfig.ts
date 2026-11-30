@@ -12,11 +12,12 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { buildApiUrl } from '../utils/apiConfig';
 import { guardedFirestoreWrite, isFirestoreWriteAllowed } from './firestoreQuotaService';
 
-export const APP_UPDATE_COLLECTION = 'admins';
+export const APP_UPDATE_COLLECTION = 'app_config';
+export const LEGACY_APP_UPDATE_COLLECTION = 'admins';
 export const APP_UPDATE_DOC_ID = 'android_update';
 
-export const CURRENT_VERSION_NAME = '3.5.343';
-export const CURRENT_VERSION_CODE = 35343;
+export const CURRENT_VERSION_NAME = '3.5.348';
+export const CURRENT_VERSION_CODE = 35348;
 
 export const OFFICIAL_APK_DIRECT_URL =
   'https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk';
@@ -30,10 +31,12 @@ export function resolveApkDownloadUrl(rawUrl?: string | null): string {
 }
 
 export const DEFAULT_UPDATE_MESSAGE =
-  'Movie Hub v3.5.329: Instant video playback fix, reliable Telegram sync, and guaranteed update popup.';
+  'Movie Portal v3.5.348: New dark & purple UI, improved in-app update popup, and direct in-app APK install.';
 
 const FS_PROJECT_ID = String((firebaseConfig as any).projectId || 'movie-portal-apk').trim();
 const FS_DB_ID = String((firebaseConfig as any).firestoreDatabaseId || '(default)').trim() || '(default)';
+const FIRESTORE_APP_CONFIG_UPDATE_REST_URL =
+  `https://firestore.googleapis.com/v1/projects/${FS_PROJECT_ID}/databases/${FS_DB_ID}/documents/app_config/android_update`;
 const FIRESTORE_ANDROID_UPDATE_REST_URL =
   `https://firestore.googleapis.com/v1/projects/${FS_PROJECT_ID}/databases/${FS_DB_ID}/documents/admins/android_update`;
 const GITHUB_VERSION_JSON_URL =
@@ -308,9 +311,9 @@ function parseVersionCodeFromSemver(versionStr: string): number {
 }
 
 export async function fetchRemoteUpdateConfig(): Promise<RemoteUpdateConfig | null> {
-  const firestorePromise = (async (): Promise<RemoteUpdateConfig | null> => {
+  const readFirestoreSdkDoc = async (colName: string): Promise<RemoteUpdateConfig | null> => {
     try {
-      const ref = doc(db, APP_UPDATE_COLLECTION, APP_UPDATE_DOC_ID);
+      const ref = doc(db, colName, APP_UPDATE_DOC_ID);
       let snap;
       try {
         snap = await getDocFromServer(ref);
@@ -322,10 +325,10 @@ export async function fetchRemoteUpdateConfig(): Promise<RemoteUpdateConfig | nu
       }
     } catch {}
     return null;
-  })();
+  };
 
-  const firestoreRestPromise = (async (): Promise<RemoteUpdateConfig | null> => {
-    const docJson = await fetchJsonWithTimeout(`${FIRESTORE_ANDROID_UPDATE_REST_URL}?t=${Date.now()}`, 4500);
+  const readFirestoreRestDoc = async (url: string): Promise<RemoteUpdateConfig | null> => {
+    const docJson = await fetchJsonWithTimeout(`${url}?t=${Date.now()}`, 4500);
     const f = docJson?.fields;
     if (!f) return null;
     return normalizeRemoteUpdateConfig({
@@ -339,6 +342,22 @@ export async function fetchRemoteUpdateConfig(): Promise<RemoteUpdateConfig | nu
       apkDownloadUrl: f.apkDownloadUrl?.stringValue || f.apkUrl?.stringValue,
       updateMessage: f.updateMessage?.stringValue,
     });
+  };
+
+  const firestorePromise = (async (): Promise<RemoteUpdateConfig | null> => {
+    const [publicCfg, legacyCfg] = await Promise.all([
+      readFirestoreSdkDoc(APP_UPDATE_COLLECTION),
+      readFirestoreSdkDoc(LEGACY_APP_UPDATE_COLLECTION),
+    ]);
+    return pickHigherRemoteUpdateConfig(publicCfg, legacyCfg);
+  })();
+
+  const firestoreRestPromise = (async (): Promise<RemoteUpdateConfig | null> => {
+    const [publicCfg, legacyCfg] = await Promise.all([
+      readFirestoreRestDoc(FIRESTORE_APP_CONFIG_UPDATE_REST_URL),
+      readFirestoreRestDoc(FIRESTORE_ANDROID_UPDATE_REST_URL),
+    ]);
+    return pickHigherRemoteUpdateConfig(publicCfg, legacyCfg);
   })();
 
   const githubVersionPromise = (async (): Promise<RemoteUpdateConfig | null> => {
@@ -422,19 +441,48 @@ export function subscribeRemoteUpdateConfig(
   onConfig: (config: RemoteUpdateConfig) => void,
   onError?: (err: any) => void
 ): () => void {
-  const ref = doc(db, APP_UPDATE_COLLECTION, APP_UPDATE_DOC_ID);
-  return onSnapshot(
-    ref,
+  const publicRef = doc(db, APP_UPDATE_COLLECTION, APP_UPDATE_DOC_ID);
+  const legacyRef = doc(db, LEGACY_APP_UPDATE_COLLECTION, APP_UPDATE_DOC_ID);
+  let publicCfg: RemoteUpdateConfig | null = null;
+  let legacyCfg: RemoteUpdateConfig | null = null;
+
+  const emitBest = () => {
+    const best = pickHigherRemoteUpdateConfig(publicCfg, legacyCfg);
+    if (best) onConfig(best);
+  };
+
+  const unsubPublic = onSnapshot(
+    publicRef,
     { includeMetadataChanges: false },
     (snap) => {
       if (snap.exists()) {
-        onConfig(normalizeRemoteUpdateConfig(snap.data()));
+        publicCfg = normalizeRemoteUpdateConfig(snap.data());
+        emitBest();
       }
     },
     (err) => {
       if (onError) onError(err);
     }
   );
+
+  const unsubLegacy = onSnapshot(
+    legacyRef,
+    { includeMetadataChanges: false },
+    (snap) => {
+      if (snap.exists()) {
+        legacyCfg = normalizeRemoteUpdateConfig(snap.data());
+        emitBest();
+      }
+    },
+    () => {
+      // Non-admin clients cannot read /admins/android_update; rely silently on public /app_config/android_update
+    }
+  );
+
+  return () => {
+    unsubPublic();
+    unsubLegacy();
+  };
 }
 
 export async function saveRemoteUpdateConfig(
@@ -457,8 +505,12 @@ export async function saveRemoteUpdateConfig(
       setDoc(doc(db, APP_UPDATE_COLLECTION, APP_UPDATE_DOC_ID), payload, { merge: true })
     );
     if (!res.ok && !res.quotaExhausted && res.error) {
-      console.warn('Could not sync update config to Firestore (saved locally):', res.error);
+      console.warn('Could not sync update config to app_config (saved locally):', res.error);
     }
+    // Best-effort sync to legacy admins/android_update doc for older APKs
+    guardedFirestoreWrite(() =>
+      setDoc(doc(db, LEGACY_APP_UPDATE_COLLECTION, APP_UPDATE_DOC_ID), payload, { merge: true })
+    ).catch(() => {});
   }
   return normalized;
 }

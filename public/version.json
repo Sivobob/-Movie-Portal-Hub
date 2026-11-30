@@ -1,13 +1,13 @@
 {
-  "latestVersion": "3.5.343",
-  "minimumRequiredVersion": "3.5.343",
-  "latestVersionCode": 35343,
-  "minimumRequiredVersionCode": 35343,
+  "latestVersion": "3.5.348",
+  "minimumRequiredVersion": "3.5.348",
+  "latestVersionCode": 35348,
+  "minimumRequiredVersionCode": 35348,
   "otaEnabled": true,
   "liveAppUrl": "https://ais-pre-v5uj5rxvcqhxjfo7x5ccyr-835315626292.asia-northeast1.run.app",
-  "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/download/v3.5.343/Movie-Portal.apk",
+  "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
   "apkDownloadUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
   "isMandatory": true,
-  "updateMessage": "Movie Portal v3.5.343: Redesigned dark black & purple streaming UI with featured banner, category carousels, and updated Android Firebase config.",
-  "releaseNotes": "v3.5.343: New Movie Portal dark & purple UI bundled locally with verified Firebase Android config."
+  "updateMessage": "Movie Portal v3.5.348 is ready! New dark & purple UI, in-app update popup, and direct in-app installer.",
+  "releaseNotes": "v3.5.348: Redesigned Movie Portal UI with automatic in-app update popup and direct in-app APK installer."
 }
