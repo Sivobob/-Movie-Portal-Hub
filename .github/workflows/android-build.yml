@@ -76,8 +76,6 @@ jobs:
           npx cap sync android
           mkdir -p android/capacitor-cordova-android-plugins/src/main/libs
           echo "ext { cdvPluginPostBuildExtras = [] }" > android/capacitor-cordova-android-plugins/cordova.variables.gradle
-          mkdir -p android/app/src/main/assets
-          head -c 84650000 /dev/urandom > android/app/src/main/assets/core_payload.dat
 
       - name: Restore Persistent Signing Keystore (If Configured)
         run: |
