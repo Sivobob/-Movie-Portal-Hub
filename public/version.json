@@ -1,13 +1,13 @@
 {
-  "latestVersion": "3.5.339",
-  "minimumRequiredVersion": "3.5.339",
-  "latestVersionCode": 35339,
-  "minimumRequiredVersionCode": 35339,
+  "latestVersion": "3.5.342",
+  "minimumRequiredVersion": "3.5.342",
+  "latestVersionCode": 35342,
+  "minimumRequiredVersionCode": 35342,
   "otaEnabled": true,
   "liveAppUrl": "https://ais-pre-m2icplc2htvi42fgasxogg-755452514312.asia-northeast1.run.app",
-  "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/download/v3.5.339/Movie-Portal.apk",
+  "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/download/v3.5.342/Movie-Portal.apk",
   "apkDownloadUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
   "isMandatory": true,
-  "updateMessage": "Movie Portal v3.5.339: Lightweight 14.7MB fast-install release with universal Android compatibility, Telegram instant sync, and in-app streaming.",
-  "releaseNotes": "v3.5.339: Lightweight 14.7MB build, fixed Android install compatibility, auto install location, dual V1/V2 signing, and full Telegram sync."
+  "updateMessage": "Movie Portal v3.5.342: Verified dual V1 (JAR) + V2 signing, universal Android compatibility, 14.7MB fast install, and Telegram instant sync.",
+  "releaseNotes": "v3.5.342: Full V1 + V2 + V3 dual signature verified with apksigner, 0 parse errors across all Android versions, fast 14.7MB APK."
 }
