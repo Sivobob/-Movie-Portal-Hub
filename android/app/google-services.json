@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "611285229482",
+    "firebase_url": "https://movie-portal-apk-default-rtdb.firebaseio.com",
+    "project_id": "movie-portal-apk",
+    "storage_bucket": "movie-portal-apk.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:611285229482:android:ae044d89334a38e9fd55d3",
+        "android_client_info": {
+          "package_name": "com.moviebox.stream.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "611285229482-hrkam0ngdqehp2fgsf4ti170pp5kkunf.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.moviebox.stream.app",
+            "certificate_hash": "6146e5b41c847e4f0324991e976346a5a58a8259"
+          }
+        },
+        {
+          "client_id": "611285229482-k60afve5fpm6dgv2cetus3lj27umhuc5.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAMyJoQRpf-DJEzMQN7ccHQlTcHQ5bZfbA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "611285229482-k60afve5fpm6dgv2cetus3lj27umhuc5.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

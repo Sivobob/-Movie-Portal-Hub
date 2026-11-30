@@ -1,0 +1,12 @@
+{
+  "projectId": "movie-portal-apk",
+  "appId": "1:611285229482:web:dea92bb10c491dc2fd55d3",
+  "apiKey": "AIzaSyCD4iG7zIZaZ5YKrlDgqs6K8lFXFn0oUVU",
+  "authDomain": "movie-portal-apk.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "movie-portal-apk.firebasestorage.app",
+  "messagingSenderId": "611285229482",
+  "measurementId": "G-GKWFWYTDBL",
+  "oAuthClientId": "611285229482-k60afve5fpm6dgv2cetus3lj27umhuc5.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}
