@@ -1889,21 +1889,18 @@ export default function AdminDashboard() {
         if (res.ok) {
           const info = await res.json();
           const ghVer = String(info?.latestVersion || '').replace(/^v/i, '').trim();
-          if (ghVer && /^\d+\.\d+\.\d+$/.test(ghVer) && ghVer !== CURRENT_VERSION_NAME) {
+          if (ghVer && /^\d+\.\d+\.\d+$/.test(ghVer)) {
             const ghParts = ghVer.split('.').map((n: string) => parseInt(n, 10) || 0);
             const curParts = CURRENT_VERSION_NAME.split('.').map((n: string) => parseInt(n, 10) || 0);
             const ghScore = (ghParts[0] || 0) * 10000 + (ghParts[1] || 0) * 1000 + (ghParts[2] || 0);
             const curScore = (curParts[0] || 0) * 10000 + (curParts[1] || 0) * 1000 + (curParts[2] || 0);
-            if (ghScore < curScore) {
-              showNotification(
-                'error',
-                `GitHub Releases par abhi v${ghVer} APK hi live hai (v${CURRENT_VERSION_NAME} abhi push/build nahi hua). Pehle GitHub par push karein taaki APK install fail na ho.`
-              );
-              setSavingUpdateConfig(false);
-              return;
+            if (ghScore > curScore) {
+              targetVersion = ghVer;
+              targetCode = ghScore;
+            } else {
+              targetVersion = CURRENT_VERSION_NAME;
+              targetCode = curScore;
             }
-            targetVersion = ghVer;
-            targetCode = ghScore;
           }
         }
       } catch {}
