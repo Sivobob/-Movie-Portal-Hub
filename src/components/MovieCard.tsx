@@ -44,10 +44,10 @@ const MovieCard = memo(({
       </div>
 
       <div className="mt-1.5 px-0.5 min-w-0">
-        <h3 className="text-white text-xs sm:text-[13px] font-semibold truncate group-hover:text-purple-300 transition-colors leading-snug">
+        <h3 className="text-gray-900 text-xs sm:text-[13px] font-bold truncate group-hover:text-purple-700 transition-colors leading-snug">
           {movie.title}
         </h3>
-        <p className="text-neutral-400 text-[11px] font-medium truncate mt-0.5">
+        <p className="text-neutral-600 text-[11px] font-medium truncate mt-0.5">
           {releaseYear ? String(releaseYear) : movie.displayCategory || (isSeries ? 'Series' : 'Movie')}
         </p>
       </div>

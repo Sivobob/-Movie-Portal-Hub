@@ -771,7 +771,7 @@ export default function HomePage() {
         <div className="flex items-center justify-between gap-3 mb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-1 h-5 rounded-full bg-gradient-to-b from-[#a855f7] to-[#7c3aed] flex-shrink-0" />
-            <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight truncate">
+            <h2 className="text-lg sm:text-xl font-extrabold text-gray-900 tracking-tight truncate">
               {title}
             </h2>
           </div>
@@ -810,10 +810,10 @@ export default function HomePage() {
                   />
                 </div>
                 <div className="mt-1.5 px-0.5 min-w-0">
-                  <h3 className="text-xs sm:text-[13px] font-semibold text-white truncate group-hover:text-purple-300 transition-colors leading-snug">
+                  <h3 className="text-xs sm:text-[13px] font-bold text-gray-900 truncate group-hover:text-purple-700 transition-colors leading-snug">
                     {movie.title}
                   </h3>
-                  <p className="text-[11px] font-medium text-neutral-400 truncate mt-0.5">
+                  <p className="text-[11px] font-medium text-neutral-600 truncate mt-0.5">
                     {releaseYear ? String(releaseYear) : movie.displayCategory || (isSeries ? 'Series' : 'Movie')}
                   </p>
                 </div>
@@ -864,9 +864,9 @@ export default function HomePage() {
   }, [category]);
 
   return (
-    <div className="relative flex-1 w-full max-w-full bg-[#06060b] text-white flex flex-col select-none touch-pan-y pt-0 pb-[calc(6rem+env(safe-area-inset-bottom))]">
+    <div className="relative flex-1 w-full max-w-full bg-[#F8F9FA] text-gray-900 flex flex-col select-none touch-pan-y pt-0 pb-[calc(6rem+env(safe-area-inset-bottom))]">
       {toastMessage && (
-        <div className="fixed top-[max(4.5rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[120] bg-[#141020]/95 border border-purple-500/50 text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-2xl backdrop-blur-md max-w-[90vw] truncate">
+        <div className="fixed top-[max(4.5rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[120] bg-neutral-900/95 border border-purple-500/50 text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-2xl backdrop-blur-md max-w-[90vw] truncate">
           {toastMessage}
         </div>
       )}
@@ -879,13 +879,13 @@ export default function HomePage() {
                 type="button"
                 onClick={() => setCategory(null)}
                 aria-label="Back to Home"
-                className="w-10 h-10 rounded-full bg-white/[0.06] hover:bg-purple-500/20 border border-white/10 flex items-center justify-center text-white flex-shrink-0 cursor-pointer transition-colors"
+                className="w-10 h-10 rounded-full bg-neutral-200 hover:bg-purple-600 hover:text-white border border-neutral-300 flex items-center justify-center text-neutral-800 flex-shrink-0 cursor-pointer transition-colors"
               >
                 <ArrowLeft size={18} />
               </button>
               <div className="flex items-center gap-2 min-w-0">
                 <span className="w-1 h-5 rounded-full bg-gradient-to-b from-[#a855f7] to-[#7c3aed] flex-shrink-0" />
-                <h1 className="text-white font-bold text-lg sm:text-2xl tracking-tight truncate">
+                <h1 className="text-gray-900 font-extrabold text-lg sm:text-2xl tracking-tight truncate">
                   {categoryTitleLabel}
                 </h1>
               </div>
@@ -901,10 +901,10 @@ export default function HomePage() {
                   key={chip.value}
                   type="button"
                   onClick={() => setCategory(chip.value)}
-                  className={`px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap flex-shrink-0 transition-all cursor-pointer border ${
+                  className={`px-4 py-2.5 rounded-2xl text-xs font-bold whitespace-nowrap flex-shrink-0 transition-all cursor-pointer border shadow-sm ${
                     isActive
-                      ? 'bg-gradient-to-r from-[#7c3aed] to-[#9333ea] border-purple-400/50 text-white shadow-md shadow-purple-700/30'
-                      : 'bg-[#12101a] border-white/10 text-neutral-300 hover:border-purple-500/40 hover:text-white'
+                      ? 'bg-gradient-to-r from-[#7c3aed] to-[#9333ea] border-purple-400/50 text-white shadow-purple-600/30'
+                      : 'bg-neutral-900 border-neutral-800 text-neutral-200 hover:bg-neutral-800 hover:text-white'
                   }`}
                 >
                   {chip.label}
@@ -915,11 +915,11 @@ export default function HomePage() {
 
           {categoryMovies.length === 0 ? (
             <div className="py-24 px-4 text-center">
-              <Film className="mx-auto mb-3 text-purple-500/40" size={44} />
-              <h2 className="text-xl font-bold text-white tracking-tight mb-1">
+              <Film className="mx-auto mb-3 text-purple-600/50" size={44} />
+              <h2 className="text-xl font-bold text-gray-900 tracking-tight mb-1">
                 No {categoryTitleLabel} Found
               </h2>
-              <p className="text-xs text-neutral-400 max-w-xs mx-auto">
+              <p className="text-xs text-neutral-600 max-w-xs mx-auto">
                 No titles have been uploaded to this category yet.
               </p>
             </div>
@@ -953,9 +953,9 @@ export default function HomePage() {
         </div>
       ) : movies.length === 0 ? (
         <div className="relative flex-1 min-h-[60dvh] flex flex-col items-center justify-center p-6 text-center">
-          <Film size={44} className="text-purple-500/40 mb-3" />
-          <h2 className="text-xl font-bold text-white tracking-tight mb-1">No Content Found</h2>
-          <p className="text-xs text-neutral-400 max-w-sm">
+          <Film size={44} className="text-purple-600/50 mb-3" />
+          <h2 className="text-xl font-bold text-gray-900 tracking-tight mb-1">No Content Found</h2>
+          <p className="text-xs text-neutral-600 max-w-sm">
             Please upload movies or series in the Admin panel.
           </p>
         </div>
@@ -1084,7 +1084,7 @@ export default function HomePage() {
                       className={`h-1.5 rounded-full transition-all cursor-pointer ${
                         idx === activeSlideIndex
                           ? 'w-6 bg-[#8b5cf6]'
-                          : 'w-1.5 bg-white/25 hover:bg-white/45'
+                          : 'w-1.5 bg-neutral-300 hover:bg-neutral-400'
                       }`}
                     />
                   ))}
@@ -1092,6 +1092,22 @@ export default function HomePage() {
               )}
             </div>
           )}
+
+          {/* Quick Category Chips Bar matching reference design */}
+          <div className="max-w-7xl mx-auto w-full px-3.5 sm:px-6 mt-4 mb-2">
+            <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1">
+              {categoryFilterChips.map((chip) => (
+                <button
+                  key={chip.value}
+                  type="button"
+                  onClick={() => setCategory(chip.value)}
+                  className="px-4 py-2.5 rounded-2xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold whitespace-nowrap flex-shrink-0 border border-neutral-800 shadow-sm transition-all cursor-pointer flex items-center gap-1.5"
+                >
+                  <span>{chip.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
 
           {/* Primary Horizontal Scrollable Rows */}
           {renderHorizontalSection('Trending Now', trendingNowMovies, 'Trending', true)}

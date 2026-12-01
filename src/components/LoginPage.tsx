@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Eye,
@@ -14,11 +14,16 @@ import {
   ArrowRight,
   ArrowLeft,
   KeyRound,
+  Phone,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { AndroidSigningFingerprints } from '../services/authService';
-import { getFirebaseDiagnosticInfo } from '../firebase';
+import { getFirebaseDiagnosticInfo, auth } from '../firebase';
+import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
+import { ensureAuthPersistence, mapFirebaseAuthError } from '../services/authService';
 
+type AuthTab = 'phone' | 'google' | 'email';
 type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset_sent';
 type LegalModalType = 'terms' | 'privacy' | null;
 
@@ -44,7 +49,20 @@ export default function LoginPage() {
     sendPasswordReset,
   } = useAuth();
 
+  const [activeTab, setActiveTab] = useState<AuthTab>('phone');
   const [mode, setMode] = useState<AuthMode>('signin');
+
+  // Phone Auth States
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [resendCountdown, setResendCountdown] = useState(0);
+  const confirmationResultRef = useRef<ConfirmationResult | null>(null);
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const recaptchaContainerRef = useRef<HTMLDivElement>(null);
+
+  // Email / Password States
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -74,6 +92,33 @@ export default function LoginPage() {
       navigate(returnTo, { replace: true });
     }
   }, [user, navigate, returnTo]);
+
+  // Resend OTP countdown timer
+  useEffect(() => {
+    if (resendCountdown <= 0) return;
+    const t = setInterval(() => {
+      setResendCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [resendCountdown]);
+
+  const clearRecaptcha = () => {
+    if (recaptchaVerifierRef.current) {
+      try {
+        recaptchaVerifierRef.current.clear();
+      } catch {}
+      recaptchaVerifierRef.current = null;
+    }
+    if (recaptchaContainerRef.current) {
+      recaptchaContainerRef.current.innerHTML = '';
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearRecaptcha();
+    };
+  }, []);
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
@@ -121,6 +166,100 @@ export default function LoginPage() {
       setErrorMsg('Unable to start Google Sign-In. Please try again.');
     } finally {
       setGoogleBusy(false);
+    }
+  };
+
+  const handleSendOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setErrorMsg(null);
+    setSetupType(null);
+    const cleanPhone = phoneNumber.replace(/\D/g, '');
+    if (cleanPhone.length !== 10) {
+      setErrorMsg('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
+
+    setPhoneBusy(true);
+    const formattedPhone = `+91${cleanPhone}`;
+
+    try {
+      await ensureAuthPersistence();
+      clearRecaptcha();
+
+      if (!recaptchaContainerRef.current) {
+        throw new Error('Verification widget is not ready. Please try again.');
+      }
+
+      const verifier = new RecaptchaVerifier(auth, recaptchaContainerRef.current, {
+        size: 'invisible',
+      });
+      recaptchaVerifierRef.current = verifier;
+
+      const confirmation = await signInWithPhoneNumber(auth, formattedPhone, verifier);
+      confirmationResultRef.current = confirmation;
+      setOtpCode('');
+      setOtpSent(true);
+      setResendCountdown(60);
+    } catch (err: any) {
+      clearRecaptcha();
+      const code = String(err?.code || '');
+      if (code === 'auth/invalid-phone-number') {
+        setErrorMsg('Invalid mobile number format. Please check and try again.');
+      } else if (code === 'auth/quota-exceeded' || code === 'auth/too-many-requests') {
+        setErrorMsg('Too many OTP requests. Please wait a bit before trying again.');
+      } else if (code === 'auth/captcha-check-failed' || code === 'auth/missing-client-identifier') {
+        setErrorMsg('Verification check failed. Please retry or use Google / Email sign-in.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setErrorMsg(
+          `Phone authentication is not enabled on Firebase project "${staticDiag.projectId}".`
+        );
+        setSetupType('operation-not-allowed');
+      } else if (code === 'auth/unauthorized-domain') {
+        const mapped = mapFirebaseAuthError(err);
+        setErrorMsg(mapped.message);
+        setSetupType('unauthorized-domain');
+      } else {
+        const mapped = mapFirebaseAuthError(err);
+        setErrorMsg(mapped.message || 'Could not send OTP. Please try again.');
+      }
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const trimmedOtp = otpCode.trim();
+    if (trimmedOtp.length !== 6) {
+      setErrorMsg('Please enter the 6-digit OTP code.');
+      return;
+    }
+
+    if (!confirmationResultRef.current) {
+      setOtpSent(false);
+      setErrorMsg('OTP session expired. Please request a new OTP.');
+      return;
+    }
+
+    setPhoneBusy(true);
+    try {
+      await confirmationResultRef.current.confirm(trimmedOtp);
+      navigate(returnTo, { replace: true });
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'auth/invalid-verification-code') {
+        setErrorMsg('Incorrect OTP code. Please check the SMS and try again.');
+      } else if (code === 'auth/code-expired') {
+        setOtpSent(false);
+        confirmationResultRef.current = null;
+        setErrorMsg('This OTP has expired. Please request a new OTP.');
+      } else {
+        const mapped = mapFirebaseAuthError(err);
+        setErrorMsg(mapped.message || 'Verification failed. Please try again.');
+      }
+    } finally {
+      setPhoneBusy(false);
     }
   };
 
@@ -205,189 +344,294 @@ export default function LoginPage() {
     }
   };
 
-  const anyBusy = googleBusy || emailBusy || resetBusy;
+  const anyBusy = googleBusy || emailBusy || resetBusy || phoneBusy;
 
   return (
-    <div className="relative min-h-[100dvh] w-full bg-[#06070a] text-white flex flex-col justify-between overflow-x-hidden select-none">
-      {/* Subtle atmospheric backdrop matching MOVIE PORTAL cinema identity */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 overflow-hidden"
-      >
-        <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[560px] h-[420px] rounded-full bg-amber-500/10 blur-[130px]" />
-        <div className="absolute -bottom-44 left-1/2 -translate-x-1/2 w-[520px] h-[360px] rounded-full bg-[#00d664]/8 blur-[140px]" />
+    <div className="relative min-h-[100dvh] w-full bg-black text-white flex flex-col justify-between overflow-x-hidden select-none">
+      {/* Recaptcha container for Phone Auth */}
+      <div id="recaptcha-container" ref={recaptchaContainerRef} />
+
+      {/* Atmospheric Cinematic Backdrop */}
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+        <div className="absolute -top-40 left-1/2 -translate-x-1/2 w-[560px] h-[420px] rounded-full bg-red-600/10 blur-[130px]" />
+        <div className="absolute -bottom-44 left-1/2 -translate-x-1/2 w-[520px] h-[360px] rounded-full bg-purple-600/10 blur-[140px]" />
       </div>
 
-      {/* Main Content Container */}
       <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-8 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]">
         <div className="w-full max-w-[420px] space-y-6">
-          {/* App Identity & Heading */}
+          {/* Brand Heading */}
           <div className="flex flex-col items-center text-center space-y-3">
-            <div className="w-20 h-20 rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl shadow-amber-500/15 flex items-center justify-center">
-              <img
-                src="/assets/icons/master_icon.png"
-                alt="MOVIE PORTAL"
-                className="w-full h-full object-contain"
-              />
-            </div>
-
+            <h1 className="text-3xl font-black tracking-widest text-[#E50914] uppercase">
+              MOVIE BOX
+            </h1>
             <div className="space-y-1">
-              <p className="text-xs font-extrabold uppercase tracking-[0.26em] text-amber-400">
-                MOVIE PORTAL
-              </p>
-              <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-white">
+              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                 {mode === 'forgot'
                   ? 'Reset Password'
                   : mode === 'reset_sent'
                     ? 'Check Your Email'
-                    : 'Welcome to Movie App'}
-              </h1>
-              <p className="text-sm text-neutral-400 leading-relaxed">
+                    : 'Ready to watch?'}
+              </h2>
+              <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed">
                 {mode === 'forgot'
-                  ? 'Enter your account email and we will send a password reset link.'
+                  ? 'Enter your account email to receive a password reset link.'
                   : mode === 'reset_sent'
-                    ? 'Your in-app password reset request has been processed.'
-                    : 'Sign in or create an account to stream movies, sync your watchlist, and manage downloads.'}
+                    ? 'Password reset instructions have been sent.'
+                    : 'Choose your preferred sign-in method to start streaming movies & series.'}
               </p>
             </div>
           </div>
 
           {/* Auth Card */}
-          <section className="bg-[#11141b]/95 border border-white/10 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5 backdrop-blur-xl">
-            {/* FORGOT PASSWORD SCREEN (IN-APP) */}
-            {mode === 'forgot' && (
-              <div className="space-y-4">
+          <section className="bg-neutral-900/95 border border-white/10 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5 backdrop-blur-xl">
+            {/* Auth Method Tabs */}
+            {mode === 'signin' && (
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-black/60 border border-white/10 rounded-xl">
                 <button
                   type="button"
-                  onClick={() => switchMode('signin')}
-                  disabled={anyBusy}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-300 hover:text-white cursor-pointer py-1"
+                  onClick={() => {
+                    setActiveTab('phone');
+                    setErrorMsg(null);
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === 'phone'
+                      ? 'bg-[#E50914] text-white shadow'
+                      : 'text-neutral-400 hover:text-white'
+                  }`}
                 >
-                  <ArrowLeft size={15} />
-                  <span>Back to Sign In</span>
+                  Phone
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('google');
+                    setErrorMsg(null);
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === 'google'
+                      ? 'bg-[#E50914] text-white shadow'
+                      : 'text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  Google
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('email');
+                    setErrorMsg(null);
+                  }}
+                  className={`py-2 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    activeTab === 'email'
+                      ? 'bg-[#E50914] text-white shadow'
+                      : 'text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  Email
+                </button>
+              </div>
+            )}
 
-                {errorMsg && (
-                  <div
-                    role="alert"
-                    className="rounded-2xl bg-red-500/10 border border-red-500/30 p-3.5 flex items-start gap-2.5"
-                  >
-                    <AlertCircle size={17} className="text-red-400 flex-shrink-0 mt-0.5" />
-                    <p className="text-xs text-red-200 leading-relaxed font-medium">
-                      {errorMsg}
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-2xl bg-red-500/10 border border-red-500/30 p-3.5 space-y-2.5 text-left"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle size={17} className="text-red-400 flex-shrink-0 mt-0.5" />
+                  <p className="text-xs text-red-200 leading-relaxed font-medium">{errorMsg}</p>
+                </div>
+
+                {setupType === 'unauthorized-domain' && currentHost && (
+                  <div className="bg-black/50 border border-white/10 rounded-xl p-2.5 space-y-2">
+                    <p className="text-[11px] text-neutral-300 leading-relaxed">
+                      Add this domain to Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains for project{' '}
+                      <code className="text-amber-300 font-semibold">{staticDiag.projectId}</code>:
+                    </p>
+                    <div className="flex items-center justify-between gap-2 bg-[#0b0d12] border border-white/10 rounded-lg px-2.5 py-1.5">
+                      <code className="text-[11px] text-amber-300 truncate">{currentHost}</code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyValue('domain', currentHost)}
+                        className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] text-white font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer"
+                      >
+                        {copiedText === 'domain' ? (
+                          <Check size={12} className="text-emerald-400" />
+                        ) : (
+                          <Copy size={12} />
+                        )}
+                        <span>{copiedText === 'domain' ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {setupType === 'android-sha1' && androidFingerprints?.sha1 && (
+                  <div className="bg-black/50 border border-white/10 rounded-xl p-2.5 space-y-2">
+                    <p className="text-[11px] text-neutral-300 leading-relaxed">
+                      Register Android app{' '}
+                      <code className="text-white">
+                        {androidFingerprints.packageName || 'com.moviebox.stream.app'}
+                      </code>{' '}
+                      with this SHA-1 in Firebase Console &rarr; Project Settings:
+                    </p>
+                    <div className="flex items-center justify-between gap-2 bg-[#0b0d12] border border-white/10 rounded-lg px-2.5 py-1.5">
+                      <code className="text-[10px] text-amber-300 truncate">
+                        {androidFingerprints.sha1}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyValue('sha1', androidFingerprints.sha1 || '')}
+                        className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] text-white font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer"
+                      >
+                        {copiedText === 'sha1' ? (
+                          <Check size={12} className="text-emerald-400" />
+                        ) : (
+                          <Copy size={12} />
+                        )}
+                        <span>{copiedText === 'sha1' ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {setupType === 'operation-not-allowed' && (
+                  <div className="bg-black/50 border border-white/10 rounded-xl p-2.5">
+                    <p className="text-[11px] text-neutral-300 leading-relaxed">
+                      In Firebase project{' '}
+                      <code className="text-amber-300 font-semibold">{staticDiag.projectId}</code>, enable the sign-in provider under{' '}
+                      <span className="text-white font-semibold">
+                        Firebase Console &rarr; Authentication &rarr; Sign-in method
+                      </span>
+                      .
                     </p>
                   </div>
                 )}
+              </div>
+            )}
 
-                <form onSubmit={handleResetSubmit} className="space-y-4" noValidate>
-                  <div>
-                    <label
-                      htmlFor="forgot-email"
-                      className="block text-xs font-medium text-neutral-300 mb-1.5"
+            {/* PHONE NUMBER LOGIN TAB */}
+            {activeTab === 'phone' && mode === 'signin' && (
+              <div className="space-y-4">
+                {!otpSent ? (
+                  <form onSubmit={handleSendOtp} className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-medium text-neutral-300 mb-1.5">
+                        Mobile Number
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <div className="h-12 px-3 bg-black/80 border border-white/15 rounded-xl flex items-center justify-center text-sm font-bold text-white flex-shrink-0">
+                          🇮🇳 +91
+                        </div>
+                        <div className="relative flex-1">
+                          <Phone
+                            size={16}
+                            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
+                          />
+                          <input
+                            type="tel"
+                            maxLength={10}
+                            value={phoneNumber}
+                            onChange={(e) => setPhoneNumber(e.target.value.replace(/\D/g, ''))}
+                            placeholder="Enter 10-digit number"
+                            disabled={phoneBusy}
+                            autoFocus
+                            className="w-full h-12 bg-black/80 border border-white/15 focus:border-[#E50914] rounded-xl pl-10 pr-4 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={phoneBusy || phoneNumber.length < 10}
+                      className="w-full min-h-[48px] py-3 rounded-xl bg-[#E50914] hover:bg-[#b80710] active:scale-[0.99] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-all cursor-pointer uppercase tracking-wider"
                     >
-                      Account Email Address
-                    </label>
-                    <div className="relative">
-                      <Mail
-                        size={17}
-                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                      />
+                      {phoneBusy ? (
+                        <>
+                          <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                          <span>Sending OTP...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>Send OTP</span>
+                          <ArrowRight size={17} />
+                        </>
+                      )}
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleVerifyOtp} className="space-y-4">
+                    <div className="text-center space-y-1">
+                      <p className="text-xs text-neutral-300">
+                        Enter 6-digit OTP sent to <strong className="text-white">+91 {phoneNumber}</strong>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setOtpSent(false)}
+                        className="text-[11px] text-[#E50914] hover:underline cursor-pointer"
+                      >
+                        Change number
+                      </button>
+                    </div>
+
+                    <div>
                       <input
-                        id="forgot-email"
-                        type="email"
-                        autoComplete="email"
-                        inputMode="email"
+                        type="text"
+                        maxLength={6}
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
+                        placeholder="• • • • • •"
                         autoFocus
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="name@example.com"
-                        disabled={anyBusy}
-                        className="w-full h-12 bg-[#090b10] border border-white/12 focus:border-[#00d664] rounded-xl pl-10 pr-4 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
+                        className="w-full h-14 bg-black/80 border border-white/20 focus:border-[#E50914] rounded-xl text-center text-2xl font-mono tracking-widest text-white placeholder-neutral-600 focus:outline-none transition-colors"
                       />
                     </div>
-                  </div>
 
-                  <button
-                    type="submit"
-                    disabled={anyBusy}
-                    className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#00d664] hover:bg-[#00bf59] active:scale-[0.99] disabled:opacity-60 text-black font-bold text-sm sm:text-[15px] flex items-center justify-center gap-2 shadow-lg shadow-[#00d664]/15 transition-all cursor-pointer"
-                  >
-                    {resetBusy ? (
-                      <>
-                        <span className="w-4 h-4 rounded-full border-2 border-black/30 border-t-black animate-spin" />
-                        <span>Sending Reset Link...</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Send Reset Link</span>
-                        <ArrowRight size={17} />
-                      </>
-                    )}
-                  </button>
-                </form>
-              </div>
-            )}
+                    <button
+                      type="submit"
+                      disabled={phoneBusy || otpCode.trim().length !== 6}
+                      className="w-full min-h-[48px] py-3 rounded-xl bg-[#E50914] hover:bg-[#b80710] active:scale-[0.99] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-all cursor-pointer uppercase tracking-wider"
+                    >
+                      {phoneBusy ? (
+                        <>
+                          <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                          <span>Verifying...</span>
+                        </>
+                      ) : (
+                        <span>Verify &amp; Sign In</span>
+                      )}
+                    </button>
 
-            {/* PASSWORD RESET CONFIRMATION SCREEN (IN-APP) */}
-            {mode === 'reset_sent' && (
-              <div className="space-y-4 text-center py-2">
-                <div className="w-14 h-14 mx-auto rounded-2xl bg-[#00d664]/15 border border-[#00d664]/35 flex items-center justify-center text-[#00d664]">
-                  <CheckCircle2 size={28} />
-                </div>
-
-                <div className="space-y-1.5">
-                  <h2 className="text-base sm:text-lg font-bold text-white">
-                    Password Reset Email Sent
-                  </h2>
-                  <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
-                    We sent instructions to reset your password to{' '}
-                    <span className="text-white font-semibold">{resetEmailSentTo}</span>.
-                  </p>
-                  <p className="text-xs text-neutral-400 leading-relaxed">
-                    Open the email on your phone or inbox (check spam if not visible), set your new password, then sign in below.
-                  </p>
-                </div>
-
-                {errorMsg && (
-                  <div
-                    role="alert"
-                    className="rounded-2xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-200 text-left"
-                  >
-                    {errorMsg}
-                  </div>
+                    <div className="flex items-center justify-between text-xs text-neutral-400 pt-1">
+                      <span>Didn&apos;t receive code?</span>
+                      {resendCountdown > 0 ? (
+                        <span className="text-neutral-500">Resend in {resendCountdown}s</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleSendOtp}
+                          className="text-[#E50914] hover:underline font-semibold cursor-pointer"
+                        >
+                          Resend OTP
+                        </button>
+                      )}
+                    </div>
+                  </form>
                 )}
-
-                <div className="space-y-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => switchMode('signin')}
-                    className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#00d664] hover:bg-[#00bf59] text-black font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                  >
-                    <span>Return to Sign In</span>
-                    <ArrowRight size={16} />
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={resetBusy}
-                    onClick={() => handleResetSubmit()}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#181c26] hover:bg-[#202532] border border-white/10 text-neutral-200 font-semibold text-xs sm:text-sm cursor-pointer transition-colors disabled:opacity-60"
-                  >
-                    {resetBusy ? 'Resending...' : 'Resend Reset Email'}
-                  </button>
-                </div>
               </div>
             )}
 
-            {/* SIGN IN / CREATE ACCOUNT SCREEN */}
-            {(mode === 'signin' || mode === 'signup') && (
-              <>
-                {/* Google Sign-In CTA */}
+            {/* GOOGLE LOGIN TAB */}
+            {activeTab === 'google' && mode === 'signin' && (
+              <div className="space-y-4 py-2">
+                <p className="text-xs text-neutral-300 text-center leading-relaxed">
+                  Sign in instantly using your Google account to sync your watchlist and viewing preferences.
+                </p>
                 <button
                   type="button"
                   onClick={handleGoogleContinue}
-                  disabled={anyBusy}
-                  className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-white hover:bg-neutral-100 active:scale-[0.99] disabled:opacity-60 text-neutral-950 font-semibold text-sm sm:text-[15px] flex items-center justify-center gap-3 shadow-lg transition-all cursor-pointer"
+                  disabled={googleBusy}
+                  className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-white hover:bg-neutral-100 active:scale-[0.99] disabled:opacity-60 text-neutral-950 font-bold text-sm flex items-center justify-center gap-3 shadow-lg transition-all cursor-pointer"
                 >
                   {googleBusy ? (
                     <>
@@ -418,314 +662,240 @@ export default function LoginPage() {
                     </>
                   )}
                 </button>
+              </div>
+            )}
 
-                {/* Divider */}
-                <div className="flex items-center gap-3">
-                  <div className="h-px flex-1 bg-white/10" />
-                  <span className="text-xs font-medium text-neutral-400 uppercase tracking-wider">
-                    or
-                  </span>
-                  <div className="h-px flex-1 bg-white/10" />
-                </div>
+            {/* EMAIL LOGIN / SIGNUP / FORGOT TAB */}
+            {(activeTab === 'email' || mode === 'signup' || mode === 'forgot' || mode === 'reset_sent') && (
+              <div className="space-y-4">
+                {mode === 'forgot' && (
+                  <div className="space-y-4">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('signin')}
+                      disabled={anyBusy}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-300 hover:text-white cursor-pointer py-1"
+                    >
+                      <ArrowLeft size={15} />
+                      <span>Back to Sign In</span>
+                    </button>
 
-                {/* Sign In / Create New Account Segmented Switch */}
-                <div
-                  role="tablist"
-                  aria-label="Authentication mode"
-                  className="grid grid-cols-2 gap-1.5 p-1 bg-[#090b10] border border-white/10 rounded-xl"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'signin'}
-                    onClick={() => switchMode('signin')}
-                    className={`min-h-[44px] px-3 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                      mode === 'signin'
-                        ? 'bg-[#1c212c] text-white shadow-sm border border-white/10'
-                        : 'text-neutral-400 hover:text-neutral-200'
-                    }`}
-                  >
-                    Sign In
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'signup'}
-                    onClick={() => switchMode('signup')}
-                    className={`min-h-[44px] px-3 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                      mode === 'signup'
-                        ? 'bg-[#1c212c] text-white shadow-sm border border-white/10'
-                        : 'text-neutral-400 hover:text-neutral-200'
-                    }`}
-                  >
-                    Create New Account
-                  </button>
-                </div>
-
-                {/* Error / Setup Alert */}
-                {errorMsg && (
-                  <div
-                    role="alert"
-                    className="rounded-2xl bg-red-500/10 border border-red-500/30 p-3.5 space-y-2.5 text-left"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <AlertCircle size={17} className="text-red-400 flex-shrink-0 mt-0.5" />
-                      <p className="text-xs text-red-200 leading-relaxed font-medium">
-                        {errorMsg}
-                      </p>
-                    </div>
-
-                    {setupType === 'unauthorized-domain' && currentHost && (
-                      <div className="bg-black/50 border border-white/10 rounded-xl p-2.5 space-y-2">
-                        <p className="text-[11px] text-neutral-300 leading-relaxed">
-                          This app is connected to Firebase project{' '}
-                          <code className="text-amber-300 font-semibold">
-                            {staticDiag.projectId}
-                          </code>
-                          . Make sure you selected{' '}
-                          <span className="text-white font-semibold">
-                            {staticDiag.projectId}
-                          </span>{' '}
-                          in Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains and added:
-                        </p>
-                        <div className="flex items-center justify-between gap-2 bg-[#0b0d12] border border-white/10 rounded-lg px-2.5 py-1.5">
-                          <code className="text-[11px] text-amber-300 truncate">{currentHost}</code>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyValue('domain', currentHost)}
-                            className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] text-white font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer"
-                          >
-                            {copiedText === 'domain' ? (
-                              <Check size={12} className="text-[#00d664]" />
-                            ) : (
-                              <Copy size={12} />
-                            )}
-                            <span>{copiedText === 'domain' ? 'Copied' : 'Copy'}</span>
-                          </button>
+                    <form onSubmit={handleResetSubmit} className="space-y-4" noValidate>
+                      <div>
+                        <label className="block text-xs font-medium text-neutral-300 mb-1.5">
+                          Account Email Address
+                        </label>
+                        <div className="relative">
+                          <Mail size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                          <input
+                            type="email"
+                            autoComplete="email"
+                            autoFocus
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="name@example.com"
+                            disabled={anyBusy}
+                            className="w-full h-12 bg-black/80 border border-white/15 focus:border-[#E50914] rounded-xl pl-10 pr-4 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
+                          />
                         </div>
                       </div>
-                    )}
 
-                    {setupType === 'android-sha1' && androidFingerprints?.sha1 && (
-                      <div className="bg-black/50 border border-white/10 rounded-xl p-2.5 space-y-2">
-                        <p className="text-[11px] text-neutral-300 leading-relaxed">
-                          Register Android app{' '}
-                          <code className="text-white">
-                            {androidFingerprints.packageName || 'com.moviebox.stream.app'}
-                          </code>{' '}
-                          with this SHA-1 in Firebase Console &rarr; Project Settings:
-                        </p>
-                        <div className="flex items-center justify-between gap-2 bg-[#0b0d12] border border-white/10 rounded-lg px-2.5 py-1.5">
-                          <code className="text-[10px] text-amber-300 truncate">
-                            {androidFingerprints.sha1}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyValue('sha1', androidFingerprints.sha1 || '')}
-                            className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] text-white font-medium flex items-center gap-1 flex-shrink-0 cursor-pointer"
-                          >
-                            {copiedText === 'sha1' ? (
-                              <Check size={12} className="text-[#00d664]" />
-                            ) : (
-                              <Copy size={12} />
-                            )}
-                            <span>{copiedText === 'sha1' ? 'Copied' : 'Copy'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {setupType === 'operation-not-allowed' && (
-                      <div className="bg-black/50 border border-white/10 rounded-xl p-2.5">
-                        <p className="text-[11px] text-neutral-300 leading-relaxed">
-                          In Firebase project{' '}
-                          <code className="text-amber-300 font-semibold">
-                            {staticDiag.projectId}
-                          </code>
-                          , enable <span className="text-white font-semibold">Google</span> and{' '}
-                          <span className="text-white font-semibold">Email/Password</span> under{' '}
-                          <span className="text-white font-semibold">
-                            Firebase Console &rarr; Authentication &rarr; Sign-in method
-                          </span>
-                          .
-                        </p>
-                      </div>
-                    )}
+                      <button
+                        type="submit"
+                        disabled={anyBusy}
+                        className="w-full min-h-[48px] py-3 rounded-xl bg-[#E50914] hover:bg-[#b80710] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer uppercase tracking-wider shadow-lg shadow-red-600/30"
+                      >
+                        {resetBusy ? 'Sending Reset Link...' : 'Send Reset Link'}
+                      </button>
+                    </form>
                   </div>
                 )}
 
-                {/* Email / Password Form */}
-                <form onSubmit={handleEmailSubmit} className="space-y-3.5" noValidate>
-                  {mode === 'signup' && (
-                    <div>
-                      <label
-                        htmlFor="auth-fullname"
-                        className="block text-xs font-medium text-neutral-300 mb-1.5"
-                      >
-                        Full Name
-                      </label>
-                      <div className="relative">
-                        <UserIcon
-                          size={17}
-                          className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                        />
-                        <input
-                          id="auth-fullname"
-                          type="text"
-                          autoComplete="name"
-                          value={fullName}
-                          onChange={(e) => setFullName(e.target.value)}
-                          placeholder="Enter your full name"
-                          disabled={anyBusy}
-                          className="w-full h-12 bg-[#090b10] border border-white/12 focus:border-[#00d664] rounded-xl pl-10 pr-4 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
-                        />
-                      </div>
+                {mode === 'reset_sent' && (
+                  <div className="space-y-4 text-center py-2">
+                    <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400">
+                      <CheckCircle2 size={28} />
                     </div>
-                  )}
-
-                  <div>
-                    <label
-                      htmlFor="auth-email"
-                      className="block text-xs font-medium text-neutral-300 mb-1.5"
+                    <div className="space-y-1.5">
+                      <h3 className="text-base font-bold text-white">Password Reset Email Sent</h3>
+                      <p className="text-xs text-neutral-300">
+                        Check your inbox at <span className="text-white font-semibold">{resetEmailSentTo}</span>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('signin')}
+                      className="w-full min-h-[44px] py-2.5 rounded-xl bg-[#E50914] text-white font-bold text-xs cursor-pointer uppercase tracking-wider"
                     >
-                      Email Address
-                    </label>
-                    <div className="relative">
-                      <Mail
-                        size={17}
-                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                      />
-                      <input
-                        id="auth-email"
-                        type="email"
-                        autoComplete="email"
-                        inputMode="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="name@example.com"
-                        disabled={anyBusy}
-                        className="w-full h-12 bg-[#090b10] border border-white/12 focus:border-[#00d664] rounded-xl pl-10 pr-4 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
-                      />
-                    </div>
+                      Return to Sign In
+                    </button>
                   </div>
+                )}
 
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label
-                        htmlFor="auth-password"
-                        className="block text-xs font-medium text-neutral-300"
-                      >
-                        Password
-                      </label>
-                      {mode === 'signin' && (
-                        <button
-                          type="button"
-                          onClick={() => switchMode('forgot')}
-                          disabled={anyBusy}
-                          className="text-xs font-medium text-[#00d664] hover:text-[#2de38a] cursor-pointer py-1"
-                        >
-                          Forgot password?
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <Lock
-                        size={17}
-                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                      />
-                      <input
-                        id="auth-password"
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder={
-                          mode === 'signup'
-                            ? 'Create a password (min. 6 chars)'
-                            : 'Enter your password'
-                        }
-                        disabled={anyBusy}
-                        className="w-full h-12 bg-[#090b10] border border-white/12 focus:border-[#00d664] rounded-xl pl-10 pr-12 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
-                      />
+                {(mode === 'signin' || mode === 'signup') && activeTab === 'email' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-1.5 p-1 bg-black/60 border border-white/10 rounded-xl mb-3">
                       <button
                         type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-neutral-400 hover:text-white cursor-pointer"
+                        onClick={() => switchMode('signin')}
+                        className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                          mode === 'signin' ? 'bg-[#1c212c] text-white border border-white/10' : 'text-neutral-400 hover:text-white'
+                        }`}
                       >
-                        {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                        Sign In
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => switchMode('signup')}
+                        className={`py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                          mode === 'signup' ? 'bg-[#1c212c] text-white border border-white/10' : 'text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        Create Account
                       </button>
                     </div>
-                  </div>
 
-                  {mode === 'signup' && (
-                    <div>
-                      <label
-                        htmlFor="auth-confirm-password"
-                        className="block text-xs font-medium text-neutral-300 mb-1.5"
-                      >
-                        Confirm Password
-                      </label>
-                      <div className="relative">
-                        <KeyRound
-                          size={17}
-                          className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                        />
-                        <input
-                          id="auth-confirm-password"
-                          type={showConfirmPassword ? 'text' : 'password'}
-                          autoComplete="new-password"
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                          placeholder="Re-enter your password"
-                          disabled={anyBusy}
-                          className="w-full h-12 bg-[#090b10] border border-white/12 focus:border-[#00d664] rounded-xl pl-10 pr-12 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowConfirmPassword((prev) => !prev)}
-                          aria-label={
-                            showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
-                          }
-                          className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-neutral-400 hover:text-white cursor-pointer"
-                        >
-                          {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-                        </button>
+                    <form onSubmit={handleEmailSubmit} className="space-y-3.5" noValidate>
+                      {mode === 'signup' && (
+                        <div>
+                          <label className="block text-xs font-medium text-neutral-300 mb-1.5">Full Name</label>
+                          <div className="relative">
+                            <UserIcon size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                            <input
+                              type="text"
+                              autoComplete="name"
+                              value={fullName}
+                              onChange={(e) => setFullName(e.target.value)}
+                              placeholder="Enter your name"
+                              disabled={anyBusy}
+                              className="w-full h-12 bg-black/80 border border-white/15 focus:border-[#E50914] rounded-xl pl-10 pr-4 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-xs font-medium text-neutral-300 mb-1.5">Email Address</label>
+                        <div className="relative">
+                          <Mail size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                          <input
+                            type="email"
+                            autoComplete="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="name@example.com"
+                            disabled={anyBusy}
+                            className="w-full h-12 bg-black/80 border border-white/15 focus:border-[#E50914] rounded-xl pl-10 pr-4 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
+                          />
+                        </div>
                       </div>
-                    </div>
-                  )}
 
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="block text-xs font-medium text-neutral-300">Password</label>
+                          {mode === 'signin' && (
+                            <button
+                              type="button"
+                              onClick={() => switchMode('forgot')}
+                              disabled={anyBusy}
+                              className="text-xs font-medium text-[#E50914] hover:underline cursor-pointer"
+                            >
+                              Forgot password?
+                            </button>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <Lock size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                          <input
+                            type={showPassword ? 'text' : 'password'}
+                            autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Enter password"
+                            disabled={anyBusy}
+                            className="w-full h-12 bg-black/80 border border-white/15 focus:border-[#E50914] rounded-xl pl-10 pr-12 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+                          >
+                            {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {mode === 'signup' && (
+                        <div>
+                          <label className="block text-xs font-medium text-neutral-300 mb-1.5">Confirm Password</label>
+                          <div className="relative">
+                            <KeyRound size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                            <input
+                              type={showConfirmPassword ? 'text' : 'password'}
+                              autoComplete="new-password"
+                              value={confirmPassword}
+                              onChange={(e) => setConfirmPassword(e.target.value)}
+                              placeholder="Confirm password"
+                              disabled={anyBusy}
+                              className="w-full h-12 bg-black/80 border border-white/15 focus:border-[#E50914] rounded-xl pl-10 pr-12 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowConfirmPassword((prev) => !prev)}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white"
+                            >
+                              {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={emailBusy}
+                        className="w-full min-h-[48px] py-3 rounded-xl bg-[#E50914] hover:bg-[#b80710] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer uppercase tracking-wider shadow-lg shadow-red-600/30"
+                      >
+                        {emailBusy ? (
+                          <>
+                            <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                            <span>{mode === 'signin' ? 'Signing In...' : 'Creating Account...'}</span>
+                          </>
+                        ) : (
+                          <span>{mode === 'signin' ? 'Sign In' : 'Create Account'}</span>
+                        )}
+                      </button>
+                    </form>
+                  </>
+                )}
+              </div>
+            )}
+            {/* Quick Create Account link visible across all tabs */}
+            {mode === 'signin' && activeTab !== 'email' && (
+              <div className="pt-2 border-t border-white/10 text-center">
+                <p className="text-xs text-neutral-400">
+                  New to MOVIE BOX?{' '}
                   <button
-                    type="submit"
-                    disabled={anyBusy}
-                    className="w-full min-h-[48px] mt-1 px-4 py-3 rounded-xl bg-[#00d664] hover:bg-[#00bf59] active:scale-[0.99] disabled:opacity-60 text-black font-bold text-sm sm:text-[15px] flex items-center justify-center gap-2 shadow-lg shadow-[#00d664]/15 transition-all cursor-pointer"
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('email');
+                      switchMode('signup');
+                    }}
+                    className="text-[#E50914] hover:underline font-bold cursor-pointer"
                   >
-                    {emailBusy ? (
-                      <>
-                        <span className="w-4 h-4 rounded-full border-2 border-black/30 border-t-black animate-spin" />
-                        <span>
-                          {mode === 'signin' ? 'Signing In...' : 'Creating Account...'}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span>{mode === 'signin' ? 'Sign In' : 'Create New Account'}</span>
-                        <ArrowRight size={17} />
-                      </>
-                    )}
+                    Create Account
                   </button>
-                </form>
-              </>
+                </p>
+              </div>
             )}
           </section>
 
-          {/* Terms & Conditions and Privacy Policy */}
-          <p className="text-center text-xs text-neutral-400 leading-relaxed px-2">
-            By continuing, you agree to MOVIE PORTAL&apos;s{' '}
+          {/* Footer Terms */}
+          <p className="text-center text-xs text-neutral-500 leading-relaxed px-2">
+            By continuing, you agree to MOVIE BOX{' '}
             <button
               type="button"
               onClick={() => setLegalModal('terms')}
-              className="text-neutral-200 underline underline-offset-2 hover:text-white font-medium cursor-pointer py-1"
+              className="text-neutral-300 underline underline-offset-2 hover:text-white cursor-pointer"
             >
               Terms &amp; Conditions
             </button>{' '}
@@ -733,7 +903,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => setLegalModal('privacy')}
-              className="text-neutral-200 underline underline-offset-2 hover:text-white font-medium cursor-pointer py-1"
+              className="text-neutral-300 underline underline-offset-2 hover:text-white cursor-pointer"
             >
               Privacy Policy
             </button>
@@ -749,7 +919,7 @@ export default function LoginPage() {
           onClick={() => setLegalModal(null)}
         >
           <div
-            className="w-full max-w-md bg-[#12151c] border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 text-white shadow-2xl space-y-4 max-h-[82dvh] overflow-y-auto pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+            className="w-full max-w-md bg-neutral-900 border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 text-white shadow-2xl space-y-4 max-h-[82dvh] overflow-y-auto pb-[max(1.25rem,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3">
@@ -760,7 +930,7 @@ export default function LoginPage() {
                 type="button"
                 onClick={() => setLegalModal(null)}
                 aria-label="Close"
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-white/10 hover:bg-white/15 text-neutral-300 hover:text-white cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-white/10 hover:bg-white/15 text-neutral-300 hover:text-white cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -769,25 +939,19 @@ export default function LoginPage() {
             {legalModal === 'terms' ? (
               <div className="space-y-3 text-xs sm:text-sm text-neutral-300 leading-relaxed">
                 <p>
-                  Welcome to <strong className="text-white">MOVIE PORTAL</strong>. By creating an account or signing in, you agree to use the service strictly for personal, non-commercial entertainment.
+                  Welcome to <strong className="text-white">MOVIE BOX</strong>. By creating an account or signing in, you agree to use the service strictly for personal, non-commercial entertainment.
                 </p>
                 <p>
                   You are responsible for maintaining the security of your login credentials and any activity associated with your account.
-                </p>
-                <p>
-                  Offline downloads and watchlist preferences are provided for personal convenience across your authenticated sessions.
                 </p>
               </div>
             ) : (
               <div className="space-y-3 text-xs sm:text-sm text-neutral-300 leading-relaxed">
                 <p>
-                  <strong className="text-white">MOVIE PORTAL</strong> uses Firebase Authentication to verify your identity securely via Google Sign-In or Email &amp; Password.
+                  <strong className="text-white">MOVIE BOX</strong> uses Firebase Authentication to verify your identity securely via Phone OTP, Google Sign-In, or Email &amp; Password.
                 </p>
                 <p>
-                  We store only your essential profile details (user ID, email address, display name, and avatar if provided) along with your Watchlist, Likes, Ratings, and App Preferences.
-                </p>
-                <p>
-                  Your offline downloaded media remains stored locally on your device under your control. You may sign out at any time from your Profile or Settings screen.
+                  We store only your essential account details along with your Watchlist, Likes, and App Preferences.
                 </p>
               </div>
             )}
@@ -795,7 +959,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => setLegalModal(null)}
-              className="w-full min-h-[44px] rounded-xl bg-[#00d664] hover:bg-[#00bf59] text-black font-bold text-sm cursor-pointer transition-colors"
+              className="w-full min-h-[44px] rounded-xl bg-[#E50914] hover:bg-[#b80710] text-white font-bold text-sm cursor-pointer transition-colors"
             >
               Close
             </button>

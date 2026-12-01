@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useNavigate, useLocation } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
 import { StatusBar } from '@capacitor/status-bar';
@@ -24,6 +24,7 @@ import { syncAppPreferencesFromFirestore } from './services/userPreferencesServi
 import { MoviesProvider } from './context/MoviesContext';
 
 import LoginPage from './components/LoginPage';
+import OnboardingScreen from './components/OnboardingScreen';
 
 function AdminRoute({ children }: { children: React.ReactElement }) {
   const [unlocked, setUnlocked] = useState(() => {
@@ -93,7 +94,6 @@ function AdminRoute({ children }: { children: React.ReactElement }) {
 }
 
 function AuthenticatedAppShell() {
-  const [showSplash, setShowSplash] = useState(false);
   const { user } = useAuth();
   const navigate = useNavigate();
 
@@ -113,78 +113,88 @@ function AuthenticatedAppShell() {
 
   return (
     <MoviesProvider>
-      {showSplash ? (
-        <SplashScreen onFinish={() => setShowSplash(false)} />
-      ) : (
-        <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip bg-black flex flex-col select-none">
-          <Header />
-          <ReleaseNotificationBridge />
-          <DownloadNotificationBar />
-          <main className="flex-1 w-full flex flex-col">
-            <Routes>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/downloads" element={<DownloadsPage />} />
-              <Route path="/me" element={<MePage />} />
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route
-                path="/admin"
-                element={
-                  <AdminRoute>
-                    <AdminDashboard />
-                  </AdminRoute>
-                }
-              />
-              <Route path="/search" element={<SearchPage />} />
-              <Route path="/login" element={<Navigate to="/" replace />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </main>
-          <AndroidBottomNav />
-        </div>
-      )}
+      <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip bg-black flex flex-col select-none">
+        <Header />
+        <ReleaseNotificationBridge />
+        <DownloadNotificationBar />
+        <main className="flex-1 w-full flex flex-col">
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/downloads" element={<DownloadsPage />} />
+            <Route path="/me" element={<MePage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route
+              path="/admin"
+              element={
+                <AdminRoute>
+                  <AdminDashboard />
+                </AdminRoute>
+              }
+            />
+            <Route path="/search" element={<SearchPage />} />
+            <Route path="/login" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </main>
+        <AndroidBottomNav />
+      </div>
     </MoviesProvider>
+  );
+}
+
+function UnauthenticatedFlow() {
+  const [showOnboarding, setShowOnboarding] = useState(() => {
+    return typeof window === 'undefined' || localStorage.getItem('movie_box_onboarded') !== 'true';
+  });
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  if (showOnboarding && location.pathname !== '/login') {
+    return (
+      <OnboardingScreen
+        onGetStarted={() => {
+          localStorage.setItem('movie_box_onboarded', 'true');
+          setShowOnboarding(false);
+          navigate('/login', { replace: true });
+        }}
+      />
+    );
+  }
+
+  const attempted = `${location.pathname}${location.search || ''}`;
+  return (
+    <>
+      <UpdateNotification />
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route
+          path="*"
+          element={
+            <Navigate
+              to="/login"
+              replace
+              state={attempted && attempted !== '/' ? { from: attempted } : undefined}
+            />
+          }
+        />
+      </Routes>
+    </>
   );
 }
 
 function AppContent() {
   const { user, loading } = useAuth();
-  const location = useLocation();
+  const [splashFinished, setSplashFinished] = useState(false);
+  const handleSplashFinish = useCallback(() => {
+    setSplashFinished(true);
+  }, []);
 
-  if (loading) {
-    return (
-      <div className="min-h-[100dvh] w-full bg-[#06070a] flex flex-col items-center justify-center p-6 select-none">
-        <div className="flex flex-col items-center space-y-4">
-          <img
-            src="/assets/icons/master_icon.png"
-            alt="MOVIE PORTAL"
-            className="w-20 h-20 rounded-2xl object-contain border border-white/15 bg-black shadow-2xl"
-          />
-          <div className="w-6 h-6 rounded-full border-2 border-white/15 border-t-[#00d664] animate-spin" />
-        </div>
-      </div>
-    );
+  if (!splashFinished || loading) {
+    return <SplashScreen onFinish={handleSplashFinish} />;
   }
 
   if (!user) {
-    const attempted = `${location.pathname}${location.search || ''}`;
-    return (
-      <>
-        <UpdateNotification />
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route
-            path="*"
-            element={
-              <Navigate
-                to="/login"
-                replace
-                state={attempted && attempted !== '/' ? { from: attempted } : undefined}
-              />
-            }
-          />
-        </Routes>
-      </>
-    );
+    return <UnauthenticatedFlow />;
   }
 
   return (
