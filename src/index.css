@@ -16,7 +16,7 @@ html {
   overflow: visible;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  background-color: #06060b;
+  background-color: #000000;
   color: #ffffff;
 }
 
@@ -29,7 +29,7 @@ body {
   margin: 0;
   padding: 0;
   overflow: visible;
-  background-color: #06060b;
+  background-color: #000000;
   color: #ffffff;
   overscroll-behavior-y: contain;
   touch-action: pan-y;

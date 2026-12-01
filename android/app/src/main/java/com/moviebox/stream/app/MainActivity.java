@@ -327,6 +327,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            getWindow().setBackgroundDrawableResource(android.R.color.black);
+        } catch (Exception ignored) {}
 
         mandatoryUpdateBackCallback = new OnBackPressedCallback(false) {
             @Override
@@ -729,6 +732,9 @@ public class MainActivity extends BridgeActivity {
                 cookieManager.setAcceptThirdPartyCookies(webView, true);
                 // Crucial for video rendering: LAYER_TYPE_NONE prevents Android GPU SurfaceTexture compositing bugs (audio with black screen)
                 webView.setLayerType(View.LAYER_TYPE_NONE, null);
+                if (!exoActive) {
+                    webView.setBackgroundColor(Color.BLACK);
+                }
                 try {
                     String currentInstalledVer = getInstalledAppVersionNameSafe() + "_" + getInstalledAppVersionCodeSafe();
                     android.content.SharedPreferences uiPrefs = getSharedPreferences("mp_ui_cache_prefs", MODE_PRIVATE);

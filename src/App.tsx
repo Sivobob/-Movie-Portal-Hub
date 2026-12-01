@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useNavigate, useLocation } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
+import { SplashScreen as CapacitorSplashScreen } from '@capacitor/splash-screen';
 import { StatusBar } from '@capacitor/status-bar';
 import { handleRedirectResult } from './services/authService';
 import { useAuth } from './context/AuthContext';
@@ -143,18 +144,15 @@ function AuthenticatedAppShell() {
 }
 
 function UnauthenticatedFlow() {
-  const [showOnboarding, setShowOnboarding] = useState(() => {
-    return typeof window === 'undefined' || localStorage.getItem('movie_box_onboarded') !== 'true';
-  });
+  const [hasPressedGetStarted, setHasPressedGetStarted] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
 
-  if (showOnboarding && location.pathname !== '/login') {
+  if (!hasPressedGetStarted) {
     return (
       <OnboardingScreen
         onGetStarted={() => {
-          localStorage.setItem('movie_box_onboarded', 'true');
-          setShowOnboarding(false);
+          setHasPressedGetStarted(true);
           navigate('/login', { replace: true });
         }}
       />
@@ -210,8 +208,9 @@ export default function App() {
     handleRedirectResult().catch(() => {});
     registerActiveDeviceInstall(CURRENT_VERSION_NAME).catch(() => {});
 
-    // Hide top status bar by default for immersive app experience
+    // Hide native static splash and top status bar immediately for immersive MOVIE BOX launch
     if (Capacitor.isNativePlatform()) {
+      CapacitorSplashScreen.hide().catch(() => {});
       ensureAndroidStreamBridge().catch(() => {});
       try {
         StatusBar.hide().catch(() => {});
