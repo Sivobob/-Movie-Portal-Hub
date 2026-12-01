@@ -15,13 +15,16 @@ import {
   ArrowLeft,
   KeyRound,
   Phone,
-  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { AndroidSigningFingerprints } from '../services/authService';
+import {
+  AndroidSigningFingerprints,
+  ensureAuthPersistence,
+  mapFirebaseAuthError,
+} from '../services/authService';
 import { getFirebaseDiagnosticInfo, auth } from '../firebase';
 import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
-import { ensureAuthPersistence, mapFirebaseAuthError } from '../services/authService';
+import { PhoneRecaptchaManager } from '../utils/phoneRecaptcha';
 
 type AuthTab = 'phone' | 'google' | 'email';
 type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset_sent';
@@ -59,8 +62,9 @@ export default function LoginPage() {
   const [phoneBusy, setPhoneBusy] = useState(false);
   const [resendCountdown, setResendCountdown] = useState(0);
   const confirmationResultRef = useRef<ConfirmationResult | null>(null);
-  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+  const recaptchaManagerRef = useRef<PhoneRecaptchaManager | null>(null);
   const recaptchaContainerRef = useRef<HTMLDivElement>(null);
+  const phoneSendInFlightRef = useRef(false);
 
   // Email / Password States
   const [fullName, setFullName] = useState('');
@@ -103,22 +107,22 @@ export default function LoginPage() {
   }, [resendCountdown]);
 
   const clearRecaptcha = () => {
-    if (recaptchaVerifierRef.current) {
-      try {
-        recaptchaVerifierRef.current.clear();
-      } catch {}
-      recaptchaVerifierRef.current = null;
-    }
-    if (recaptchaContainerRef.current) {
-      recaptchaContainerRef.current.innerHTML = '';
-    }
+    recaptchaManagerRef.current?.dispose();
   };
 
   useEffect(() => {
+    recaptchaManagerRef.current = new PhoneRecaptchaManager();
     return () => {
-      clearRecaptcha();
+      recaptchaManagerRef.current?.dispose();
+      recaptchaManagerRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'phone') {
+      clearRecaptcha();
+    }
+  }, [activeTab]);
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
@@ -171,6 +175,8 @@ export default function LoginPage() {
 
   const handleSendOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (phoneSendInFlightRef.current) return;
+
     setErrorMsg(null);
     setSetupType(null);
     const cleanPhone = phoneNumber.replace(/\D/g, '');
@@ -179,21 +185,26 @@ export default function LoginPage() {
       return;
     }
 
+    phoneSendInFlightRef.current = true;
     setPhoneBusy(true);
     const formattedPhone = `+91${cleanPhone}`;
 
     try {
       await ensureAuthPersistence();
-      clearRecaptcha();
 
       if (!recaptchaContainerRef.current) {
-        throw new Error('Verification widget is not ready. Please try again.');
+        throw new Error('Verification container is not ready. Please try again.');
       }
 
-      const verifier = new RecaptchaVerifier(auth, recaptchaContainerRef.current, {
-        size: 'invisible',
-      });
-      recaptchaVerifierRef.current = verifier;
+      if (!recaptchaManagerRef.current) {
+        recaptchaManagerRef.current = new PhoneRecaptchaManager();
+      }
+
+      const verifier = recaptchaManagerRef.current.createFreshVerifier(
+        auth,
+        recaptchaContainerRef.current,
+        RecaptchaVerifier
+      );
 
       const confirmation = await signInWithPhoneNumber(auth, formattedPhone, verifier);
       confirmationResultRef.current = confirmation;
@@ -203,12 +214,13 @@ export default function LoginPage() {
     } catch (err: any) {
       clearRecaptcha();
       const code = String(err?.code || '');
-      if (code === 'auth/invalid-phone-number') {
+      const rawMsg = String(err?.message || '');
+      if (code === 'auth/invalid-phone-number' || code === 'auth/missing-phone-number') {
         setErrorMsg('Invalid mobile number format. Please check and try again.');
       } else if (code === 'auth/quota-exceeded' || code === 'auth/too-many-requests') {
         setErrorMsg('Too many OTP requests. Please wait a bit before trying again.');
       } else if (code === 'auth/captcha-check-failed' || code === 'auth/missing-client-identifier') {
-        setErrorMsg('Verification check failed. Please retry or use Google / Email sign-in.');
+        setErrorMsg('Security verification failed. Please tap Send OTP again.');
       } else if (code === 'auth/operation-not-allowed') {
         setErrorMsg(
           `Phone authentication is not enabled on Firebase project "${staticDiag.projectId}".`
@@ -218,17 +230,22 @@ export default function LoginPage() {
         const mapped = mapFirebaseAuthError(err);
         setErrorMsg(mapped.message);
         setSetupType('unauthorized-domain');
+      } else if (/already been rendered/i.test(rawMsg)) {
+        setErrorMsg('Verification widget was reset. Please tap Send OTP again.');
       } else {
         const mapped = mapFirebaseAuthError(err);
         setErrorMsg(mapped.message || 'Could not send OTP. Please try again.');
       }
     } finally {
+      phoneSendInFlightRef.current = false;
       setPhoneBusy(false);
     }
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (phoneBusy) return;
+
     setErrorMsg(null);
     const trimmedOtp = otpCode.trim();
     if (trimmedOtp.length !== 6) {
@@ -237,6 +254,7 @@ export default function LoginPage() {
     }
 
     if (!confirmationResultRef.current) {
+      clearRecaptcha();
       setOtpSent(false);
       setErrorMsg('OTP session expired. Please request a new OTP.');
       return;
@@ -245,6 +263,8 @@ export default function LoginPage() {
     setPhoneBusy(true);
     try {
       await confirmationResultRef.current.confirm(trimmedOtp);
+      confirmationResultRef.current = null;
+      clearRecaptcha();
       navigate(returnTo, { replace: true });
     } catch (err: any) {
       const code = String(err?.code || '');
@@ -253,6 +273,7 @@ export default function LoginPage() {
       } else if (code === 'auth/code-expired') {
         setOtpSent(false);
         confirmationResultRef.current = null;
+        clearRecaptcha();
         setErrorMsg('This OTP has expired. Please request a new OTP.');
       } else {
         const mapped = mapFirebaseAuthError(err);
@@ -568,8 +589,15 @@ export default function LoginPage() {
                       </p>
                       <button
                         type="button"
-                        onClick={() => setOtpSent(false)}
-                        className="text-[11px] text-[#E50914] hover:underline cursor-pointer"
+                        disabled={phoneBusy}
+                        onClick={() => {
+                          setOtpSent(false);
+                          setOtpCode('');
+                          setErrorMsg(null);
+                          confirmationResultRef.current = null;
+                          clearRecaptcha();
+                        }}
+                        className="text-[11px] text-[#E50914] hover:underline disabled:opacity-50 cursor-pointer"
                       >
                         Change number
                       </button>
@@ -578,10 +606,13 @@ export default function LoginPage() {
                     <div>
                       <input
                         type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
                         maxLength={6}
                         value={otpCode}
                         onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
                         placeholder="• • • • • •"
+                        disabled={phoneBusy}
                         autoFocus
                         className="w-full h-14 bg-black/80 border border-white/20 focus:border-[#E50914] rounded-xl text-center text-2xl font-mono tracking-widest text-white placeholder-neutral-600 focus:outline-none transition-colors"
                       />
@@ -609,8 +640,9 @@ export default function LoginPage() {
                       ) : (
                         <button
                           type="button"
+                          disabled={phoneBusy}
                           onClick={handleSendOtp}
-                          className="text-[#E50914] hover:underline font-semibold cursor-pointer"
+                          className="text-[#E50914] hover:underline disabled:opacity-50 font-semibold cursor-pointer"
                         >
                           Resend OTP
                         </button>
