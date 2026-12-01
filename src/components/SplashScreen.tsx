@@ -1,27 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 
+const BRAND_LETTERS = ['M', 'O', 'V', 'I', 'E', ' ', 'H', 'U', 'B'];
+
+// Subtle cinematic arch offsets matching the iconic curved bottom wordmark silhouette
+const LETTER_ARCH_OFFSETS = [0, 2, 3.5, 4.5, 5, 5, 4.5, 3.5, 2, 0];
+
 export default function SplashScreen({ onFinish }: { onFinish: () => void }) {
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
 
-  const [riseStarted, setRiseStarted] = useState(false);
+  const [started, setStarted] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
 
   useEffect(() => {
-    // Wait two frames / 100ms after mount so WebView paints pure black first
-    // and the bottom-to-center motion is clearly visible from frame 1.
     const startTimer = setTimeout(() => {
-      setRiseStarted(true);
-    }, 100);
+      setStarted(true);
+    }, 80);
 
     const fadeTimer = setTimeout(() => {
       setFadingOut(true);
-    }, 3000);
+    }, 2850);
 
     const doneTimer = setTimeout(() => {
       onFinishRef.current();
-    }, 3400);
+    }, 3250);
 
     return () => {
       clearTimeout(startTimer);
@@ -37,58 +40,70 @@ export default function SplashScreen({ onFinish }: { onFinish: () => void }) {
       animate={{ opacity: fadingOut ? 0 : 1 }}
       transition={{ duration: 0.4, ease: 'easeInOut' }}
     >
-      {/* Expanding cinematic red radial aura behind logo */}
-      <motion.div
-        aria-hidden="true"
-        initial={{ scale: 0.35, opacity: 0 }}
-        animate={riseStarted ? { scale: 1.15, opacity: 1 } : { scale: 0.35, opacity: 0 }}
-        transition={{ duration: 1.5, delay: 0.25, ease: [0.16, 1, 0.3, 1] }}
-        className="pointer-events-none absolute w-72 h-72 rounded-full bg-[#E50914]/25 blur-[75px]"
-      />
-
-      {/* MOVIE BOX Logo visibly rising from bottom of screen to center */}
-      <motion.div
-        initial={{ y: '44vh', scale: 0.65, opacity: 0 }}
-        animate={
-          riseStarted
-            ? { y: 0, scale: 1, opacity: 1 }
-            : { y: '44vh', scale: 0.65, opacity: 0 }
-        }
-        transition={{ duration: 1.55, ease: [0.16, 1, 0.3, 1] }}
-        className="relative z-10 flex flex-col items-center justify-center space-y-7 px-6"
-      >
-        <motion.h1
-          initial={{ letterSpacing: '0.1em', filter: 'brightness(0.8)' }}
-          animate={
-            riseStarted
-              ? { letterSpacing: '0.2em', filter: 'brightness(1.15)' }
-              : { letterSpacing: '0.1em', filter: 'brightness(0.8)' }
-          }
-          transition={{ duration: 1.4, delay: 0.3, ease: 'easeOut' }}
-          className="text-4xl sm:text-6xl font-black text-[#E50914] uppercase text-center"
+      <div className="flex flex-col items-center justify-center space-y-10 px-4">
+        {/* Letter-by-letter Red MOVIE HUB Wordmark Reveal */}
+        <div
+          aria-label="MOVIE HUB"
+          className="flex items-center justify-center font-black uppercase text-[#E50914]"
           style={{
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-            textShadow:
-              '0 0 28px rgba(229, 9, 20, 0.9), 0 0 64px rgba(229, 9, 20, 0.55)',
+            fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
+            textShadow: '0 0 24px rgba(229, 9, 20, 0.35)',
           }}
         >
-          MOVIE BOX
-        </motion.h1>
+          {BRAND_LETTERS.map((char, index) => {
+            if (char === ' ') {
+              return <span key={`space-${index}`} className="w-3 sm:w-4" />;
+            }
 
-        {/* Smooth Red Curved Loading Spinner */}
+            const archY = LETTER_ARCH_OFFSETS[index] ?? 0;
+
+            return (
+              <motion.span
+                key={`${char}-${index}`}
+                initial={{ opacity: 0, scale: 0.72, y: 14 + archY }}
+                animate={
+                  started
+                    ? { opacity: 1, scale: 1, y: archY }
+                    : { opacity: 0, scale: 0.72, y: 14 + archY }
+                }
+                transition={{
+                  duration: 0.28,
+                  delay: index * 0.1,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className="inline-block text-[2.35rem] sm:text-[3.5rem] leading-none tracking-[0.04em] origin-center"
+              >
+                {char}
+              </motion.span>
+            );
+          })}
+        </div>
+
+        {/* Pure Red Curved Loading Spinner Arc */}
         <motion.div
-          initial={{ opacity: 0, scale: 0.75 }}
-          animate={
-            riseStarted
-              ? { opacity: 1, scale: 1 }
-              : { opacity: 0, scale: 0.75 }
-          }
-          transition={{ duration: 0.45, delay: 1.1 }}
-          className="flex items-center justify-center pt-1"
+          initial={{ opacity: 0, scale: 0.85 }}
+          animate={started ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.85 }}
+          transition={{ duration: 0.35, delay: 0.95 }}
+          className="flex items-center justify-center"
         >
-          <div className="w-10 h-10 rounded-full border-[3px] border-neutral-800 border-t-[#E50914] border-r-[#E50914]/50 animate-spin shadow-[0_0_18px_rgba(229,9,20,0.6)]" />
+          <svg
+            className="w-9 h-9 animate-spin"
+            viewBox="0 0 36 36"
+            fill="none"
+            aria-label="Loading"
+          >
+            <circle
+              cx="18"
+              cy="18"
+              r="14"
+              stroke="#E50914"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+              strokeDasharray="62 28"
+            />
+          </svg>
         </motion.div>
-      </motion.div>
+      </div>
     </motion.div>
   );
 }
