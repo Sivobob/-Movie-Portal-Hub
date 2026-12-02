@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { motion } from 'motion/react';
 import {
   ArrowLeft,
   Cast,
@@ -160,6 +161,11 @@ export default function MovieDetailsModal({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const heroPosterLayerRef = useRef<HTMLDivElement | null>(null);
+  const heroTitleRef = useRef<HTMLDivElement | null>(null);
+  const stickyHeaderBgRef = useRef<HTMLDivElement | null>(null);
+  const stickyTitleRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
 
   const [probedMovieDurationSec, setProbedMovieDurationSec] = useState<number>(0);
   const [probedEpisodeDurations, setProbedEpisodeDurations] = useState<Record<string, number>>({});
@@ -203,6 +209,54 @@ export default function MovieDetailsModal({
     setLocalSavedInList(isSavedInMyList);
   }, [isSavedInMyList, movie?.id]);
 
+  const applyHeroScrollTransforms = useCallback((scrollTop: number) => {
+    const safeTop = Math.max(0, scrollTop);
+    const collapseDist = 260;
+    const progress = Math.min(1, safeTop / collapseDist);
+
+    if (heroPosterLayerRef.current) {
+      const parallaxY = Math.min(safeTop * 0.42, 145);
+      const scale = 1 - progress * 0.05;
+      const posterOpacity = 1 - Math.pow(progress, 1.15) * 0.92;
+      heroPosterLayerRef.current.style.transform = `translate3d(0, ${parallaxY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+      heroPosterLayerRef.current.style.opacity = posterOpacity.toFixed(3);
+    }
+
+    if (heroTitleRef.current) {
+      const titleFade = Math.min(1, progress / 0.65);
+      heroTitleRef.current.style.transform = `translate3d(0, ${(-titleFade * 12).toFixed(2)}px, 0)`;
+      heroTitleRef.current.style.opacity = (1 - titleFade).toFixed(3);
+    }
+
+    const headerProgress = Math.max(0, Math.min(1, (progress - 0.52) / 0.38));
+    if (stickyHeaderBgRef.current) {
+      stickyHeaderBgRef.current.style.opacity = headerProgress.toFixed(3);
+    }
+    if (stickyTitleRef.current) {
+      stickyTitleRef.current.style.opacity = headerProgress.toFixed(3);
+      stickyTitleRef.current.style.transform = `translate3d(0, ${((1 - headerProgress) * 8).toFixed(2)}px, 0)`;
+    }
+  }, []);
+
+  const handleDetailsScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      applyHeroScrollTransforms(el.scrollTop);
+    });
+  }, [applyHeroScrollTransforms]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
   // Reset state on movie change
   useEffect(() => {
     if (movie) {
@@ -225,8 +279,9 @@ export default function MovieDetailsModal({
       setSelectedPerson(null);
       setIsSynopsisExpanded(false);
       scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+      applyHeroScrollTransforms(0);
     }
-  }, [movie?.id, initialSeasonIndex, initialEpisodeIndex]);
+  }, [movie?.id, initialSeasonIndex, initialEpisodeIndex, applyHeroScrollTransforms]);
 
   // Lock body scroll while open
   useEffect(() => {
@@ -646,61 +701,53 @@ export default function MovieDetailsModal({
   const hasBannerSource = Boolean(movie.posterUrl || movie.backdropUrl);
 
   const modalContent = (
-    <div
-      className="fixed inset-0 z-[90] w-full h-[100dvh] text-white flex flex-col overflow-hidden select-none"
-      style={{
-        background: `linear-gradient(180deg, rgb(${palette.topFadeRgb}) 0%, rgb(${palette.midBgRgb}) 52%, rgb(${palette.bottomBgRgb}) 100%)`,
-      }}
-      onClick={() => {
-        if (isSeasonDropdownOpen) setIsSeasonDropdownOpen(false);
-        if (isAudioDropdownOpen) setIsAudioDropdownOpen(false);
-      }}
-    >
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed top-[max(1.25rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[140] bg-[#18181b]/95 border border-white/15 text-white text-xs sm:text-sm font-semibold px-4 py-2.5 rounded-full shadow-2xl flex items-center gap-2 backdrop-blur-md">
-          <CheckCircle2 size={16} className="text-[#00d664]" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
+    <div className="fixed inset-0 z-[90] w-full h-[100dvh] overflow-hidden select-none">
+      {/* Subtle Backdrop Dimmer Preserving Home Underneath */}
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.25, ease: 'easeOut' }}
+        aria-hidden="true"
+        className="absolute inset-0 bg-black/70 pointer-events-none"
+      />
 
-      {/* Scrollable Main Page */}
-      <div
-        ref={scrollContainerRef}
-        className="overflow-y-auto overscroll-y-contain touch-pan-y flex-1 w-full pb-[calc(2.5rem+env(safe-area-inset-bottom))]"
+      {/* Animated Slide-Up Details Shell */}
+      <motion.div
+        initial={{ opacity: 0, y: 52, scale: 0.985 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 44, scale: 0.99 }}
+        transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+        className="relative w-full h-[100dvh] text-white flex flex-col overflow-hidden"
+        style={{
+          background: `linear-gradient(180deg, rgb(${palette.topFadeRgb}) 0%, rgb(${palette.midBgRgb}) 52%, rgb(${palette.bottomBgRgb}) 100%)`,
+          willChange: 'transform, opacity',
+        }}
+        onClick={() => {
+          if (isSeasonDropdownOpen) setIsSeasonDropdownOpen(false);
+          if (isAudioDropdownOpen) setIsAudioDropdownOpen(false);
+        }}
       >
-        <div className="w-full max-w-2xl mx-auto">
-          {/* 1. MOVIE POSTER & BACKGROUND WITH GRADIENT + TOP BACK / CAST BUTTONS */}
-          <div className="relative w-full h-[420px] sm:h-[490px] overflow-hidden">
-            {hasBannerSource ? (
-              <PosterImage
-                posterUrl={movie.posterUrl || movie.backdropUrl}
-                backdropUrl={movie.backdropUrl}
-                title={movie.title}
-                year={movie.releaseYear}
-                width={1080}
-                alt={movie.title}
-                loading="eager"
-                isSeries={hasRealSeasons}
-                className="w-full h-full object-cover object-top"
-              />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center bg-neutral-900 text-neutral-700">
-                {hasRealSeasons ? <Tv size={56} /> : <Film size={56} />}
-              </div>
-            )}
+        {/* Toast Notification */}
+        {toastMessage && (
+          <div className="fixed top-[max(1.25rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[140] bg-[#18181b]/95 border border-white/15 text-white text-xs sm:text-sm font-semibold px-4 py-2.5 rounded-full shadow-2xl flex items-center gap-2 backdrop-blur-md">
+            <CheckCircle2 size={16} className="text-[#00d664]" />
+            <span>{toastMessage}</span>
+          </div>
+        )}
 
-            {/* Top vignette for Back & Cast buttons */}
-            <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/50 via-black/20 to-transparent pointer-events-none" />
-
-            {/* Bottom seamless artwork-to-background gradient fade matching Screenshot 1 */}
-            <div
-              className="absolute inset-x-0 bottom-0 h-56 pointer-events-none"
-              style={{
-                background: `linear-gradient(to top, rgb(${palette.topFadeRgb}) 0%, rgba(${palette.topFadeRgb}, 0.88) 28%, rgba(${palette.topFadeRgb}, 0.45) 64%, rgba(${palette.topFadeRgb}, 0) 100%)`,
-              }}
-            />
-
+        {/* Pinned Sticky Top Navigation Header (fades in smoothly as poster collapses) */}
+        <header className="absolute inset-x-0 top-0 z-40 pointer-events-none">
+          <div
+            ref={stickyHeaderBgRef}
+            className="absolute inset-0 backdrop-blur-xl border-b border-white/10 shadow-lg"
+            style={{
+              opacity: 0,
+              backgroundColor: `rgba(${palette.topFadeRgb}, 0.92)`,
+              willChange: 'opacity',
+            }}
+          />
+          <div className="relative z-10 max-w-2xl mx-auto px-4 pt-[max(0.9rem,env(safe-area-inset-top))] pb-2.5 flex items-center justify-between gap-3">
             {/* Top-Left Back Button */}
             <button
               type="button"
@@ -708,11 +755,26 @@ export default function MovieDetailsModal({
                 e.stopPropagation();
                 onClose();
               }}
-              className="absolute top-[max(0.9rem,env(safe-area-inset-top))] left-4 z-30 w-10 h-10 rounded-full bg-black/35 hover:bg-black/60 active:scale-90 text-white flex items-center justify-center backdrop-blur-md border border-white/15 shadow-lg transition-all cursor-pointer"
+              className="pointer-events-auto w-10 h-10 rounded-full bg-black/35 hover:bg-black/60 active:scale-90 text-white flex items-center justify-center backdrop-blur-md border border-white/15 shadow-lg transition-all cursor-pointer flex-shrink-0"
               aria-label="Back"
             >
               <ArrowLeft size={20} />
             </button>
+
+            {/* Collapsing Hero Sticky Title */}
+            <div
+              ref={stickyTitleRef}
+              className="flex-1 min-w-0 text-center px-1"
+              style={{
+                opacity: 0,
+                transform: 'translate3d(0, 8px, 0)',
+                willChange: 'transform, opacity',
+              }}
+            >
+              <span className="block text-[15px] sm:text-base font-bold text-white truncate drop-shadow-sm">
+                {movie.title}
+              </span>
+            </div>
 
             {/* Top-Right Cast Button */}
             <button
@@ -721,22 +783,78 @@ export default function MovieDetailsModal({
                 e.stopPropagation();
                 setShowTVCastModal(true);
               }}
-              className="absolute top-[max(0.9rem,env(safe-area-inset-top))] right-4 z-30 w-10 h-10 rounded-full bg-black/35 hover:bg-black/60 active:scale-90 text-white flex items-center justify-center backdrop-blur-md border border-white/15 shadow-lg transition-all cursor-pointer"
+              className="pointer-events-auto w-10 h-10 rounded-full bg-black/35 hover:bg-black/60 active:scale-90 text-white flex items-center justify-center backdrop-blur-md border border-white/15 shadow-lg transition-all cursor-pointer flex-shrink-0"
               aria-label="Cast to TV"
             >
               <Cast size={19} />
             </button>
-
-            {/* Movie Title anchored at lower artwork fade */}
-            <div className="absolute inset-x-0 bottom-2 px-5 z-20 text-center">
-              <h1 className="text-[28px] sm:text-4xl font-black tracking-tight text-white leading-tight drop-shadow-[0_3px_14px_rgba(0,0,0,0.8)]">
-                {movie.title}
-              </h1>
-            </div>
           </div>
+        </header>
 
-          {/* 2. MOVIE INFORMATION: Year, Duration, Genre, Language, Age Rating, IMDb, RT, Other Ratings */}
-          <div className="px-4 sm:px-6 pt-1.5 text-center space-y-2.5">
+        {/* Scrollable Main Page */}
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleDetailsScroll}
+          style={{ WebkitOverflowScrolling: 'touch' }}
+          className="overflow-y-auto overscroll-y-contain touch-pan-y flex-1 w-full pb-[calc(2.5rem+env(safe-area-inset-bottom))]"
+        >
+          <div className="w-full max-w-2xl mx-auto">
+            {/* 1. COLLAPSING HERO POSTER & BACKGROUND WITH GRADIENT */}
+            <div className="relative w-full h-[420px] sm:h-[490px] overflow-hidden">
+              <div
+                ref={heroPosterLayerRef}
+                className="w-full h-full origin-top"
+                style={{ willChange: 'transform, opacity' }}
+              >
+                {hasBannerSource ? (
+                  <PosterImage
+                    posterUrl={movie.posterUrl || movie.backdropUrl}
+                    backdropUrl={movie.backdropUrl}
+                    title={movie.title}
+                    year={movie.releaseYear}
+                    width={1080}
+                    alt={movie.title}
+                    loading="eager"
+                    isSeries={hasRealSeasons}
+                    className="w-full h-full object-cover object-top"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center bg-neutral-900 text-neutral-700">
+                    {hasRealSeasons ? <Tv size={56} /> : <Film size={56} />}
+                  </div>
+                )}
+              </div>
+
+              {/* Top vignette for Back & Cast buttons */}
+              <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/50 via-black/20 to-transparent pointer-events-none" />
+
+              {/* Bottom seamless artwork-to-background gradient fade matching Screenshot 1 */}
+              <div
+                className="absolute inset-x-0 bottom-0 h-56 pointer-events-none"
+                style={{
+                  background: `linear-gradient(to top, rgb(${palette.topFadeRgb}) 0%, rgba(${palette.topFadeRgb}, 0.88) 28%, rgba(${palette.topFadeRgb}, 0.45) 64%, rgba(${palette.topFadeRgb}, 0) 100%)`,
+                }}
+              />
+
+              {/* Movie Title anchored at lower artwork fade */}
+              <div
+                ref={heroTitleRef}
+                className="absolute inset-x-0 bottom-2 px-5 z-20 text-center"
+                style={{ willChange: 'transform, opacity' }}
+              >
+                <h1 className="text-[28px] sm:text-4xl font-black tracking-tight text-white leading-tight drop-shadow-[0_3px_14px_rgba(0,0,0,0.8)]">
+                  {movie.title}
+                </h1>
+              </div>
+            </div>
+
+            {/* 2. MOVIE INFORMATION: Year, Duration, Genre, Language, Age Rating, IMDb, RT, Other Ratings */}
+            <motion.div
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.34, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <div className="px-4 sm:px-6 pt-1.5 text-center space-y-2.5">
             <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-[12.5px] sm:text-[13px] text-white/85 font-medium">
               {displayYear && <span>{displayYear}</span>}
               {hasRealSeasons ? (
@@ -1076,7 +1194,7 @@ export default function MovieDetailsModal({
               </div>
 
               {hasRealSeasons && episodeList.length > 0 && (
-                <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                <div className="space-y-2">
                   {episodeList.map((ep: any, eIdx: number) => {
                     const epNumLabel = getEpisodeDisplayLabel(ep, eIdx, true);
                     const isSelected = primaryEpIdx === eIdx;
@@ -1339,9 +1457,10 @@ export default function MovieDetailsModal({
                 </p>
               </button>
             )}
+              </div>
+            </motion.div>
           </div>
         </div>
-      </div>
 
       {/* Screen 2: Full Cast & Crew Page */}
       <CastCrewPage
@@ -1486,6 +1605,7 @@ export default function MovieDetailsModal({
         videoUrl={rawStreamUrl}
         poster={movie.posterUrl || movie.backdropUrl}
       />
+      </motion.div>
     </div>
   );
 

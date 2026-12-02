@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { useSearchParams } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence } from 'motion/react';
 import VideoPlayerModal from './VideoPlayerModal';
 import MovieDetailsModal from './MovieDetailsModal';
 import { useAuth } from '../context/AuthContext';
@@ -1128,29 +1128,32 @@ export default function HomePage() {
       )}
 
       {/* Existing Movie & Series Details Modal */}
-      {resolvedSelectedMovie && !playingMovie && (
-        <MovieDetailsModal
-          isOpen={Boolean(resolvedSelectedMovie)}
-          movie={resolvedSelectedMovie}
-          onClose={closeMovieDetails}
-          onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
-          allMovies={movies}
-          userId={user?.uid || 'guest_user'}
-          isSavedInMyList={Boolean(
-            resolvedSelectedMovie &&
-              myListIds.has(resolvedSelectedMovie.id || resolvedSelectedMovie.imdbId)
-          )}
-          onToggleMyList={(m) => toggleMyList({ stopPropagation: () => {} } as any, m)}
-          onSelectMovie={(m) => {
-            setActiveSeasonIndex(0);
-            setActiveEpisodeIndex(0);
-            selectedMovieRef.current = m;
-            setSelectedMovie(m);
-          }}
-          initialSeasonIndex={activeSeasonIndex}
-          initialEpisodeIndex={activeEpisodeIndex}
-        />
-      )}
+      <AnimatePresence>
+        {resolvedSelectedMovie && !playingMovie && (
+          <MovieDetailsModal
+            key={`details-${resolvedSelectedMovie.id || resolvedSelectedMovie.imdbId || 'current'}`}
+            isOpen={Boolean(resolvedSelectedMovie)}
+            movie={resolvedSelectedMovie}
+            onClose={closeMovieDetails}
+            onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
+            allMovies={movies}
+            userId={user?.uid || 'guest_user'}
+            isSavedInMyList={Boolean(
+              resolvedSelectedMovie &&
+                myListIds.has(resolvedSelectedMovie.id || resolvedSelectedMovie.imdbId)
+            )}
+            onToggleMyList={(m) => toggleMyList({ stopPropagation: () => {} } as any, m)}
+            onSelectMovie={(m) => {
+              setActiveSeasonIndex(0);
+              setActiveEpisodeIndex(0);
+              selectedMovieRef.current = m;
+              setSelectedMovie(m);
+            }}
+            initialSeasonIndex={activeSeasonIndex}
+            initialEpisodeIndex={activeEpisodeIndex}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Existing In-App Video Player Modal */}
       {playingMovie && (

@@ -41,10 +41,7 @@ export type AuthSetupType =
   | 'unauthorized-domain'
   | 'operation-not-allowed'
   | 'popup-blocked'
-  | 'android-sha1'
-  | 'sms-region-policy'
-  | 'sms-quota'
-  | 'billing-not-enabled';
+  | 'android-sha1';
 
 export interface AuthActionResult {
   user?: User;
@@ -312,39 +309,6 @@ export function mapFirebaseAuthError(error: any): {
   }
 
   if (code === 'auth/operation-not-allowed') {
-    if (/region|sms unable to be sent|sms_region_policy/i.test(rawMessage)) {
-      return {
-        code,
-        rawMessage,
-        message: `SMS delivery to this country/region is blocked by Firebase SMS region policy on project "${diag.projectId}". Enable the region (e.g. India +91) in Firebase Console → Authentication → Settings → SMS region policy.`,
-        cancelled: false,
-        isSetupIssue: true,
-        setupType: 'sms-region-policy',
-      };
-    }
-
-    if (/billing|blaze|payment|plan/i.test(rawMessage)) {
-      return {
-        code,
-        rawMessage,
-        message: `Firebase SMS billing is required on project "${diag.projectId}" to send live SMS verification codes.`,
-        cancelled: false,
-        isSetupIssue: true,
-        setupType: 'billing-not-enabled',
-      };
-    }
-
-    if (/quota|exceeded/i.test(rawMessage)) {
-      return {
-        code,
-        rawMessage,
-        message: 'Daily SMS verification quota exceeded for this Firebase project. Please try again later.',
-        cancelled: false,
-        isSetupIssue: true,
-        setupType: 'sms-quota',
-      };
-    }
-
     return {
       code,
       rawMessage,
@@ -352,28 +316,6 @@ export function mapFirebaseAuthError(error: any): {
       cancelled: false,
       isSetupIssue: true,
       setupType: 'operation-not-allowed',
-    };
-  }
-
-  if (code === 'auth/quota-exceeded') {
-    return {
-      code,
-      rawMessage,
-      message: 'Daily SMS quota has been exceeded on this Firebase project. Please try again later.',
-      cancelled: false,
-      isSetupIssue: true,
-      setupType: 'sms-quota',
-    };
-  }
-
-  if (code === 'auth/billing-not-enabled') {
-    return {
-      code,
-      rawMessage,
-      message: `SMS verification requires billing/Blaze SMS quota on Firebase project "${diag.projectId}".`,
-      cancelled: false,
-      isSetupIssue: true,
-      setupType: 'billing-not-enabled',
     };
   }
 
@@ -479,144 +421,6 @@ export function mapFirebaseAuthError(error: any): {
     message: error?.message || 'Authentication could not be completed. Please try again.',
     cancelled: false,
     isSetupIssue: false,
-  };
-}
-
-export function mapPhoneAuthError(error: any): {
-  code: string;
-  rawMessage: string;
-  message: string;
-  isSetupIssue: boolean;
-  setupType?: AuthSetupType;
-  codeExpired?: boolean;
-} {
-  const code = String(error?.code || 'auth/unknown');
-  const rawMessage = String(error?.message || '');
-  const diag = getFirebaseDiagnosticInfo();
-
-  if (code === 'auth/invalid-phone-number' || code === 'auth/missing-phone-number') {
-    return {
-      code,
-      rawMessage,
-      message: 'Invalid mobile number format. Please check the 10-digit +91 number and try again.',
-      isSetupIssue: false,
-    };
-  }
-
-  if (code === 'auth/invalid-verification-code') {
-    return {
-      code,
-      rawMessage,
-      message: 'Incorrect OTP code. Please check the SMS and try again.',
-      isSetupIssue: false,
-    };
-  }
-
-  if (code === 'auth/code-expired' || code === 'auth/session-expired') {
-    return {
-      code,
-      rawMessage,
-      message: 'This OTP has expired. Please request a new OTP.',
-      isSetupIssue: false,
-      codeExpired: true,
-    };
-  }
-
-  if (code === 'auth/quota-exceeded') {
-    return {
-      code,
-      rawMessage,
-      message: 'Daily SMS quota exceeded on Firebase project. Please try again later.',
-      isSetupIssue: true,
-      setupType: 'sms-quota',
-    };
-  }
-
-  if (code === 'auth/billing-not-enabled') {
-    return {
-      code,
-      rawMessage,
-      message: `SMS verification requires billing/Blaze SMS quota on Firebase project "${diag.projectId}".`,
-      isSetupIssue: true,
-      setupType: 'billing-not-enabled',
-    };
-  }
-
-  if (code === 'auth/too-many-requests') {
-    return {
-      code,
-      rawMessage,
-      message: 'Too many OTP requests from this device or number. Please wait a bit before trying again.',
-      isSetupIssue: false,
-    };
-  }
-
-  if (
-    code === 'auth/captcha-check-failed' ||
-    code === 'auth/missing-client-identifier' ||
-    code === 'auth/invalid-app-credential' ||
-    code === 'auth/app-not-authorized' ||
-    /already been rendered/i.test(rawMessage)
-  ) {
-    return {
-      code,
-      rawMessage,
-      message:
-        code === 'auth/app-not-authorized'
-          ? `This app domain is not authorized for Phone Authentication on project "${diag.projectId}".`
-          : 'Security verification failed or expired. Please tap Send OTP again.',
-      isSetupIssue: code === 'auth/app-not-authorized',
-      setupType: code === 'auth/app-not-authorized' ? 'unauthorized-domain' : undefined,
-    };
-  }
-
-  if (code === 'auth/operation-not-allowed') {
-    if (/region|sms unable to be sent|sms_region_policy/i.test(rawMessage)) {
-      return {
-        code,
-        rawMessage,
-        message: `SMS delivery to India (+91) is blocked by Firebase SMS region policy on project "${diag.projectId}". Enable India (+91) in Authentication → Settings → SMS region policy.`,
-        isSetupIssue: true,
-        setupType: 'sms-region-policy',
-      };
-    }
-
-    if (/billing|blaze|payment|plan/i.test(rawMessage)) {
-      return {
-        code,
-        rawMessage,
-        message: `Firebase SMS billing/Blaze plan is required on project "${diag.projectId}" to send live SMS verification codes.`,
-        isSetupIssue: true,
-        setupType: 'billing-not-enabled',
-      };
-    }
-
-    if (/quota|exceeded/i.test(rawMessage)) {
-      return {
-        code,
-        rawMessage,
-        message: 'Daily SMS quota has been reached for this Firebase project. Please try again later.',
-        isSetupIssue: true,
-        setupType: 'sms-quota',
-      };
-    }
-
-    return {
-      code,
-      rawMessage,
-      message: `Phone authentication is not enabled on Firebase project "${diag.projectId}".`,
-      isSetupIssue: true,
-      setupType: 'operation-not-allowed',
-    };
-  }
-
-  const mapped = mapFirebaseAuthError(error);
-  return {
-    code: mapped.code,
-    rawMessage: mapped.rawMessage,
-    message: mapped.message,
-    isSetupIssue: mapped.isSetupIssue,
-    setupType: mapped.setupType,
   };
 }
 

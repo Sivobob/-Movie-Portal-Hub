@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { Search, X, ArrowLeft, Film, ChevronRight, Clock } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
+import { AnimatePresence } from 'motion/react';
 import VideoPlayerModal from './VideoPlayerModal';
 import MovieDetailsModal from './MovieDetailsModal';
 import PosterImage from './PosterImage';
@@ -660,21 +661,24 @@ export default function SearchPage() {
         </button>
       </div>
 
-      {resolvedSelectedMovie && !playingMovie && (
-        <MovieDetailsModal
-          isOpen={Boolean(resolvedSelectedMovie)}
-          onClose={closeMovieDetails}
-          movie={resolvedSelectedMovie}
-          userId={user?.uid || 'guest_user'}
-          onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
-          onSelectMovie={(m) => {
-            setActiveSeasonIndex(0);
-            selectedMovieRef.current = m;
-            setSelectedMovie(m);
-          }}
-          initialSeasonIndex={activeSeasonIndex}
-        />
-      )}
+      <AnimatePresence>
+        {resolvedSelectedMovie && !playingMovie && (
+          <MovieDetailsModal
+            key={`details-${resolvedSelectedMovie.id || resolvedSelectedMovie.imdbId || 'current'}`}
+            isOpen={Boolean(resolvedSelectedMovie)}
+            onClose={closeMovieDetails}
+            movie={resolvedSelectedMovie}
+            userId={user?.uid || 'guest_user'}
+            onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
+            onSelectMovie={(m) => {
+              setActiveSeasonIndex(0);
+              selectedMovieRef.current = m;
+              setSelectedMovie(m);
+            }}
+            initialSeasonIndex={activeSeasonIndex}
+          />
+        )}
+      </AnimatePresence>
 
       {playingMovie && (
         <VideoPlayerModal

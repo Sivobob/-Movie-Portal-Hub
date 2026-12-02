@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Eye,
@@ -11,23 +11,17 @@ import {
   X,
   Copy,
   Check,
-  ArrowRight,
   ArrowLeft,
   KeyRound,
-  Phone,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   AndroidSigningFingerprints,
   AuthSetupType,
-  ensureAuthPersistence,
-  mapPhoneAuthError,
 } from '../services/authService';
-import { getFirebaseDiagnosticInfo, auth } from '../firebase';
-import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
-import { PhoneRecaptchaManager } from '../utils/phoneRecaptcha';
+import { getFirebaseDiagnosticInfo } from '../firebase';
 
-type AuthTab = 'phone' | 'google' | 'email';
+type AuthTab = 'google' | 'email';
 type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset_sent';
 type LegalModalType = 'terms' | 'privacy' | null;
 
@@ -53,19 +47,8 @@ export default function LoginPage() {
     sendPasswordReset,
   } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<AuthTab>('phone');
+  const [activeTab, setActiveTab] = useState<AuthTab>('google');
   const [mode, setMode] = useState<AuthMode>('signin');
-
-  // Phone Auth States
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const [phoneBusy, setPhoneBusy] = useState(false);
-  const [resendCountdown, setResendCountdown] = useState(0);
-  const confirmationResultRef = useRef<ConfirmationResult | null>(null);
-  const recaptchaManagerRef = useRef<PhoneRecaptchaManager | null>(null);
-  const recaptchaContainerRef = useRef<HTMLDivElement>(null);
-  const phoneSendInFlightRef = useRef(false);
 
   // Email / Password States
   const [fullName, setFullName] = useState('');
@@ -95,33 +78,6 @@ export default function LoginPage() {
       navigate(returnTo, { replace: true });
     }
   }, [user, navigate, returnTo]);
-
-  // Resend OTP countdown timer
-  useEffect(() => {
-    if (resendCountdown <= 0) return;
-    const t = setInterval(() => {
-      setResendCountdown((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(t);
-  }, [resendCountdown]);
-
-  const clearRecaptcha = () => {
-    recaptchaManagerRef.current?.dispose();
-  };
-
-  useEffect(() => {
-    recaptchaManagerRef.current = new PhoneRecaptchaManager();
-    return () => {
-      recaptchaManagerRef.current?.dispose();
-      recaptchaManagerRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (activeTab !== 'phone') {
-      clearRecaptcha();
-    }
-  }, [activeTab]);
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
@@ -172,136 +128,7 @@ export default function LoginPage() {
     }
   };
 
-  const handleSendOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (phoneSendInFlightRef.current) return;
 
-    setErrorMsg(null);
-    setSetupType(null);
-    const cleanPhone = phoneNumber.replace(/\D/g, '');
-    if (cleanPhone.length !== 10) {
-      setErrorMsg('Please enter a valid 10-digit Indian mobile number.');
-      return;
-    }
-
-    phoneSendInFlightRef.current = true;
-    setPhoneBusy(true);
-    const formattedPhone = `+91${cleanPhone}`;
-
-    try {
-      await ensureAuthPersistence();
-
-      if (!recaptchaContainerRef.current) {
-        throw new Error('Verification container is not ready. Please try again.');
-      }
-
-      if (!recaptchaManagerRef.current) {
-        recaptchaManagerRef.current = new PhoneRecaptchaManager();
-      }
-
-      let rejectRecaptchaError: ((err: Error) => void) | null = null;
-      const recaptchaAbortPromise = new Promise<never>((_resolve, reject) => {
-        rejectRecaptchaError = reject;
-      });
-      const recaptchaTimeoutId = window.setTimeout(() => {
-        rejectRecaptchaError?.(new Error('Verification timed out. Please tap Send OTP again.'));
-      }, 45000);
-
-      const verifier = recaptchaManagerRef.current.createFreshVerifier(
-        auth,
-        recaptchaContainerRef.current,
-        RecaptchaVerifier,
-        {
-          onError: () => {
-            rejectRecaptchaError?.(
-              Object.assign(new Error('reCAPTCHA verification failed. Please tap Send OTP again.'), {
-                code: 'auth/captcha-check-failed',
-              })
-            );
-          },
-        }
-      );
-
-      let confirmation: ConfirmationResult;
-      try {
-        confirmation = await Promise.race([
-          signInWithPhoneNumber(auth, formattedPhone, verifier),
-          recaptchaAbortPromise,
-        ]);
-      } finally {
-        window.clearTimeout(recaptchaTimeoutId);
-      }
-
-      confirmationResultRef.current = confirmation;
-      setOtpCode('');
-      setOtpSent(true);
-      setResendCountdown(60);
-    } catch (err: any) {
-      clearRecaptcha();
-      const mapped = mapPhoneAuthError(err);
-      console.warn('[Firebase Phone Auth Send Error]', {
-        projectId: staticDiag.projectId,
-        runtimeOrigin: staticDiag.runtimeOrigin,
-        code: mapped.code,
-        rawMessage: mapped.rawMessage,
-        setupType: mapped.setupType || null,
-      });
-      setErrorMsg(mapped.message || 'Could not send OTP. Please try again.');
-      if (mapped.setupType) {
-        setSetupType(mapped.setupType);
-      }
-    } finally {
-      phoneSendInFlightRef.current = false;
-      setPhoneBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (phoneBusy) return;
-
-    setErrorMsg(null);
-    setSetupType(null);
-    const trimmedOtp = otpCode.trim();
-    if (trimmedOtp.length !== 6) {
-      setErrorMsg('Please enter the 6-digit OTP code.');
-      return;
-    }
-
-    if (!confirmationResultRef.current) {
-      clearRecaptcha();
-      setOtpSent(false);
-      setErrorMsg('OTP session expired. Please request a new OTP.');
-      return;
-    }
-
-    setPhoneBusy(true);
-    try {
-      await ensureAuthPersistence();
-      await confirmationResultRef.current.confirm(trimmedOtp);
-      confirmationResultRef.current = null;
-      clearRecaptcha();
-      navigate(returnTo, { replace: true });
-    } catch (err: any) {
-      const mapped = mapPhoneAuthError(err);
-      console.warn('[Firebase Phone Auth Verify Error]', {
-        projectId: staticDiag.projectId,
-        code: mapped.code,
-        rawMessage: mapped.rawMessage,
-      });
-      if (mapped.codeExpired) {
-        setOtpSent(false);
-        confirmationResultRef.current = null;
-        clearRecaptcha();
-      }
-      setErrorMsg(mapped.message || 'Verification failed. Please try again.');
-      if (mapped.setupType) {
-        setSetupType(mapped.setupType);
-      }
-    } finally {
-      setPhoneBusy(false);
-    }
-  };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -384,12 +211,10 @@ export default function LoginPage() {
     }
   };
 
-  const anyBusy = googleBusy || emailBusy || resetBusy || phoneBusy;
+  const anyBusy = googleBusy || emailBusy || resetBusy;
 
   return (
     <div className="relative min-h-[100dvh] w-full bg-black text-white flex flex-col justify-between overflow-x-hidden select-none">
-      {/* Recaptcha container for Phone Auth */}
-      <div id="recaptcha-container" ref={recaptchaContainerRef} />
 
       {/* Atmospheric Cinematic Backdrop */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
@@ -426,21 +251,7 @@ export default function LoginPage() {
           <section className="bg-neutral-900/95 border border-white/10 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5 backdrop-blur-xl">
             {/* Auth Method Tabs */}
             {mode === 'signin' && (
-              <div className="grid grid-cols-3 gap-1.5 p-1 bg-black/60 border border-white/10 rounded-xl">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('phone');
-                    setErrorMsg(null);
-                  }}
-                  className={`py-2 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    activeTab === 'phone'
-                      ? 'bg-[#E50914] text-white shadow'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
-                >
-                  Phone
-                </button>
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-black/60 border border-white/10 rounded-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -546,151 +357,6 @@ export default function LoginPage() {
                       .
                     </p>
                   </div>
-                )}
-
-                {setupType === 'sms-region-policy' && (
-                  <div className="bg-black/50 border border-white/10 rounded-xl p-2.5">
-                    <p className="text-[11px] text-neutral-300 leading-relaxed">
-                      Phone sign-in is enabled on{' '}
-                      <code className="text-amber-300 font-semibold">{staticDiag.projectId}</code>, but SMS delivery for India (+91) is restricted. Open{' '}
-                      <span className="text-white font-semibold">
-                        Firebase Console &rarr; Authentication &rarr; Settings &rarr; SMS region policy
-                      </span>{' '}
-                      and allow India (+91).
-                    </p>
-                  </div>
-                )}
-
-                {(setupType === 'sms-quota' || setupType === 'billing-not-enabled') && (
-                  <div className="bg-black/50 border border-white/10 rounded-xl p-2.5">
-                    <p className="text-[11px] text-neutral-300 leading-relaxed">
-                      {setupType === 'sms-quota'
-                        ? `Daily SMS verification quota has been reached on Firebase project ${staticDiag.projectId}. Wait for daily quota reset or use a whitelisted test number.`
-                        : `Live SMS dispatch requires Blaze SMS billing/quota configuration on Firebase project ${staticDiag.projectId}.`}
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* PHONE NUMBER LOGIN TAB */}
-            {activeTab === 'phone' && mode === 'signin' && (
-              <div className="space-y-4">
-                {!otpSent ? (
-                  <form onSubmit={handleSendOtp} className="space-y-4">
-                    <div>
-                      <label className="block text-xs font-medium text-neutral-300 mb-1.5">
-                        Mobile Number
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <div className="h-12 px-3 bg-black/80 border border-white/15 rounded-xl flex items-center justify-center text-sm font-bold text-white flex-shrink-0">
-                          🇮🇳 +91
-                        </div>
-                        <div className="relative flex-1">
-                          <Phone
-                            size={16}
-                            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none"
-                          />
-                          <input
-                            type="tel"
-                            maxLength={10}
-                            value={phoneNumber}
-                            onChange={(e) => setPhoneNumber(e.target.value.replace(/\D/g, ''))}
-                            placeholder="Enter 10-digit number"
-                            disabled={phoneBusy}
-                            autoFocus
-                            className="w-full h-12 bg-black/80 border border-white/15 focus:border-[#E50914] rounded-xl pl-10 pr-4 text-sm text-white placeholder-neutral-500 focus:outline-none transition-colors"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={phoneBusy || phoneNumber.length < 10}
-                      className="w-full min-h-[48px] py-3 rounded-xl bg-[#E50914] hover:bg-[#b80710] active:scale-[0.99] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-all cursor-pointer uppercase tracking-wider"
-                    >
-                      {phoneBusy ? (
-                        <>
-                          <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                          <span>Sending OTP...</span>
-                        </>
-                      ) : (
-                        <>
-                          <span>Send OTP</span>
-                          <ArrowRight size={17} />
-                        </>
-                      )}
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={handleVerifyOtp} className="space-y-4">
-                    <div className="text-center space-y-1">
-                      <p className="text-xs text-neutral-300">
-                        Enter 6-digit OTP sent to <strong className="text-white">+91 {phoneNumber}</strong>
-                      </p>
-                      <button
-                        type="button"
-                        disabled={phoneBusy}
-                        onClick={() => {
-                          setOtpSent(false);
-                          setOtpCode('');
-                          setErrorMsg(null);
-                          confirmationResultRef.current = null;
-                          clearRecaptcha();
-                        }}
-                        className="text-[11px] text-[#E50914] hover:underline disabled:opacity-50 cursor-pointer"
-                      >
-                        Change number
-                      </button>
-                    </div>
-
-                    <div>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                        placeholder="• • • • • •"
-                        disabled={phoneBusy}
-                        autoFocus
-                        className="w-full h-14 bg-black/80 border border-white/20 focus:border-[#E50914] rounded-xl text-center text-2xl font-mono tracking-widest text-white placeholder-neutral-600 focus:outline-none transition-colors"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={phoneBusy || otpCode.trim().length !== 6}
-                      className="w-full min-h-[48px] py-3 rounded-xl bg-[#E50914] hover:bg-[#b80710] active:scale-[0.99] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-all cursor-pointer uppercase tracking-wider"
-                    >
-                      {phoneBusy ? (
-                        <>
-                          <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                          <span>Verifying...</span>
-                        </>
-                      ) : (
-                        <span>Verify &amp; Sign In</span>
-                      )}
-                    </button>
-
-                    <div className="flex items-center justify-between text-xs text-neutral-400 pt-1">
-                      <span>Didn&apos;t receive code?</span>
-                      {resendCountdown > 0 ? (
-                        <span className="text-neutral-500">Resend in {resendCountdown}s</span>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={phoneBusy}
-                          onClick={handleSendOtp}
-                          className="text-[#E50914] hover:underline disabled:opacity-50 font-semibold cursor-pointer"
-                        >
-                          Resend OTP
-                        </button>
-                      )}
-                    </div>
-                  </form>
                 )}
               </div>
             )}
@@ -1022,7 +688,7 @@ export default function LoginPage() {
             ) : (
               <div className="space-y-3 text-xs sm:text-sm text-neutral-300 leading-relaxed">
                 <p>
-                  <strong className="text-white">MOVIE BOX</strong> uses Firebase Authentication to verify your identity securely via Phone OTP, Google Sign-In, or Email &amp; Password.
+                  <strong className="text-white">MOVIE BOX</strong> uses Firebase Authentication to verify your identity securely via Google Sign-In or Email &amp; Password.
                 </p>
                 <p>
                   We store only your essential account details along with your Watchlist, Likes, and App Preferences.

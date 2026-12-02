@@ -4,6 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { Box, FolderOpen, RefreshCw, Play, Inbox, Trash2 } from 'lucide-react';
 import { useDownloads } from '../hooks/useDownloads';
 import DownloadsView from './DownloadsView';
+import { AnimatePresence } from 'motion/react';
 import MovieDetailsModal from './MovieDetailsModal';
 import VideoPlayerModal from './VideoPlayerModal';
 import { useAuth } from '../context/AuthContext';
@@ -694,26 +695,29 @@ export default function DownloadsPage() {
       </div>
 
       {/* Movie / Series Details Modal */}
-      {selectedMovie && !playingMovie && (
-        <MovieDetailsModal
-          isOpen={Boolean(selectedMovie)}
-          movie={selectedMovie}
-          onClose={closeMovieDetails}
-          onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
-          allMovies={filteredPool}
-          userId={user?.uid || 'guest_user'}
-          isSavedInMyList={Boolean(
-            selectedMovie && myListIds.has(selectedMovie.id || selectedMovie.imdbId)
-          )}
-          onToggleMyList={handleToggleMyList}
-          onSelectMovie={(m) => {
-            setActiveSeasonIndex(0);
-            selectedMovieRef.current = m;
-            setSelectedMovie(m);
-          }}
-          initialSeasonIndex={activeSeasonIndex}
-        />
-      )}
+      <AnimatePresence>
+        {selectedMovie && !playingMovie && (
+          <MovieDetailsModal
+            key={`details-${selectedMovie.id || selectedMovie.imdbId || 'current'}`}
+            isOpen={Boolean(selectedMovie)}
+            movie={selectedMovie}
+            onClose={closeMovieDetails}
+            onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
+            allMovies={filteredPool}
+            userId={user?.uid || 'guest_user'}
+            isSavedInMyList={Boolean(
+              selectedMovie && myListIds.has(selectedMovie.id || selectedMovie.imdbId)
+            )}
+            onToggleMyList={handleToggleMyList}
+            onSelectMovie={(m) => {
+              setActiveSeasonIndex(0);
+              selectedMovieRef.current = m;
+              setSelectedMovie(m);
+            }}
+            initialSeasonIndex={activeSeasonIndex}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Video Player Modal */}
       {playingMovie && (

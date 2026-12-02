@@ -45,6 +45,7 @@ import { getLocalMovies, getEpisodeDisplayLabel } from '../services/movieStorage
 import PosterImage from './PosterImage';
 import { parseDurationToSeconds } from '../utils/duration';
 import { resolveEpisodePlaybackDurationSec } from '../utils/playerHelpers';
+import { AnimatePresence } from 'motion/react';
 import MovieDetailsModal from './MovieDetailsModal';
 import VideoPlayerModal from './VideoPlayerModal';
 
@@ -1078,37 +1079,40 @@ export default function MePage() {
       )}
 
       {/* Movie Details Modal */}
-      {selectedMovie && !playingMovie && (
-        <MovieDetailsModal
-          isOpen={Boolean(selectedMovie)}
-          movie={selectedMovie}
-          onClose={closeMovieDetails}
-          onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
-          allMovies={allLocalMovies}
-          userId={uid}
-          isSavedInMyList={Boolean(
-            selectedMovie &&
-              myList.some((x) => x.movieId === (selectedMovie.id || selectedMovie.imdbId))
-          )}
-          onToggleMyList={async (m) => {
-            const movieId = m.id || m.imdbId;
-            if (!movieId) return;
-            const exists = myList.some((x) => x.movieId === movieId);
-            if (exists) {
-              await removeFromMyList(uid, movieId);
-            } else {
-              await addToMyList(uid, m);
-            }
-            refreshUserCollections();
-          }}
-          onSelectMovie={(m) => {
-            setActiveSeasonIndex(0);
-            selectedMovieRef.current = m;
-            setSelectedMovie(m);
-          }}
-          initialSeasonIndex={activeSeasonIndex}
-        />
-      )}
+      <AnimatePresence>
+        {selectedMovie && !playingMovie && (
+          <MovieDetailsModal
+            key={selectedMovie.id || selectedMovie.imdbId || selectedMovie.title}
+            isOpen={Boolean(selectedMovie)}
+            movie={selectedMovie}
+            onClose={closeMovieDetails}
+            onWatchNow={(m, sIdx, eIdx, lang) => handleWatchNow(m, sIdx, eIdx, lang)}
+            allMovies={allLocalMovies}
+            userId={uid}
+            isSavedInMyList={Boolean(
+              selectedMovie &&
+                myList.some((x) => x.movieId === (selectedMovie.id || selectedMovie.imdbId))
+            )}
+            onToggleMyList={async (m) => {
+              const movieId = m.id || m.imdbId;
+              if (!movieId) return;
+              const exists = myList.some((x) => x.movieId === movieId);
+              if (exists) {
+                await removeFromMyList(uid, movieId);
+              } else {
+                await addToMyList(uid, m);
+              }
+              refreshUserCollections();
+            }}
+            onSelectMovie={(m) => {
+              setActiveSeasonIndex(0);
+              selectedMovieRef.current = m;
+              setSelectedMovie(m);
+            }}
+            initialSeasonIndex={activeSeasonIndex}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Video Player Modal */}
       {playingMovie && (
