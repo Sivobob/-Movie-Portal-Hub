@@ -26,14 +26,21 @@ const rawDatabaseId = String(config.firestoreDatabaseId || '').trim();
 const databaseId: string | undefined =
   rawDatabaseId && rawDatabaseId !== '(default)' ? rawDatabaseId : undefined;
 
-// Cleanup any old failed IndexedDB mutation queues from previous sessions
+// Cleanup any old failed Firestore IndexedDB mutation queues from previous sessions (never delete Firebase Auth persistence!)
 if (typeof window !== 'undefined' && window.indexedDB && !isFirestoreWriteAllowed()) {
   try {
     if (window.indexedDB.databases) {
       window.indexedDB.databases().then((dbs) => {
         dbs.forEach((d) => {
-          if (d.name && (d.name.includes('firestore') || d.name.includes('firebase') || d.name.includes('[DEFAULT]'))) {
-            try { window.indexedDB.deleteDatabase(d.name); } catch {}
+          const dbName = String(d.name || '');
+          const lower = dbName.toLowerCase();
+          if (
+            dbName &&
+            lower.startsWith('firestore') &&
+            !lower.includes('auth') &&
+            !lower.includes('localstorage')
+          ) {
+            try { window.indexedDB.deleteDatabase(dbName); } catch {}
           }
         });
       }).catch(() => {});

@@ -9,9 +9,7 @@ export interface MovieHubIntroProps {
 }
 
 // ---------------------------------------------------------------------------
-// Original Web Audio API Sound Design for Movie Hub Cinematic Intro
-// Matches the cinematic cadence: deep sub-bass swell, signature impact boom,
-// and prismatic light ribbon riser. 100% original, zero external network requests.
+// Web Audio API Sound Design for Movie Hub Cinematic Intro
 // ---------------------------------------------------------------------------
 class CinematicAudioEngine {
   private ctx: AudioContext | null = null;
@@ -28,6 +26,12 @@ class CinematicAudioEngine {
       this.masterGain.gain.setValueAtTime(0.9, this.ctx.currentTime);
       this.masterGain.connect(this.ctx.destination);
     } catch {}
+  }
+
+  public resumeIfNeeded() {
+    if (this.ctx && this.ctx.state === 'suspended' && !this.isDestroyed) {
+      this.ctx.resume().catch(() => {});
+    }
   }
 
   public async play() {
@@ -69,10 +73,9 @@ class CinematicAudioEngine {
       subOsc.start(t);
       subOsc.stop(t + 1.1);
 
-      // 2. The Signature Cinematic Impact Boom (strikes at t + 1.0s)
+      // 2. Signature Cinematic Impact Boom (t + 1.0s)
       const hitTime = t + 1.0;
 
-      // Heavy Sub Drop
       const boomOsc = this.ctx.createOscillator();
       const boomGain = this.ctx.createGain();
       boomOsc.type = 'sine';
@@ -88,7 +91,7 @@ class CinematicAudioEngine {
       boomOsc.start(hitTime);
       boomOsc.stop(hitTime + 2.3);
 
-      // Crystalline Harmonic Resonance Chord (D5, A5, D6)
+      // Crystalline Harmonic Resonance Chord
       const harmonicFreqs = [587.33, 880.0, 1174.66];
       harmonicFreqs.forEach((freq, idx) => {
         if (!this.ctx) return;
@@ -109,8 +112,8 @@ class CinematicAudioEngine {
         bellOsc.stop(hitTime + 2.0);
       });
 
-      // 3. Ribbon Spectrum Light Tunnel Riser & Whoosh (1.2s – 3.2s)
-      const bufferSize = this.ctx.sampleRate * 2.2;
+      // 3. Light Streak Forward Rush Whoosh (1.05s – 3.25s)
+      const bufferSize = Math.floor(this.ctx.sampleRate * 2.3);
       const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
       const output = noiseBuffer.getChannelData(0);
       for (let i = 0; i < bufferSize; i++) {
@@ -122,21 +125,21 @@ class CinematicAudioEngine {
 
       const bandpass = this.ctx.createBiquadFilter();
       bandpass.type = 'bandpass';
-      bandpass.Q.setValueAtTime(3.8, hitTime + 0.2);
-      bandpass.frequency.setValueAtTime(260, hitTime + 0.2);
-      bandpass.frequency.exponentialRampToValueAtTime(3400, hitTime + 2.1);
+      bandpass.Q.setValueAtTime(3.2, hitTime + 0.1);
+      bandpass.frequency.setValueAtTime(220, hitTime + 0.1);
+      bandpass.frequency.exponentialRampToValueAtTime(3600, hitTime + 2.15);
 
       const noiseGain = this.ctx.createGain();
-      noiseGain.gain.setValueAtTime(0.0001, hitTime + 0.2);
-      noiseGain.gain.linearRampToValueAtTime(0.28, hitTime + 1.5);
-      noiseGain.gain.exponentialRampToValueAtTime(0.0001, hitTime + 2.3);
+      noiseGain.gain.setValueAtTime(0.0001, hitTime + 0.1);
+      noiseGain.gain.linearRampToValueAtTime(0.26, hitTime + 1.4);
+      noiseGain.gain.exponentialRampToValueAtTime(0.0001, hitTime + 2.25);
 
       whiteNoise.connect(bandpass);
       bandpass.connect(noiseGain);
       noiseGain.connect(mg);
 
-      whiteNoise.start(hitTime + 0.2);
-      whiteNoise.stop(hitTime + 2.35);
+      whiteNoise.start(hitTime + 0.1);
+      whiteNoise.stop(hitTime + 2.3);
     } catch {}
   }
 
@@ -152,58 +155,65 @@ class CinematicAudioEngine {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Prismatic Ribbon Spectrum Definition
-// Exact palette from Netflix 2019 identity reference
-// ---------------------------------------------------------------------------
-const SPECTRUM_COLORS = [
-  '#E50914', // Netflix/Movie Hub Pure Crimson
-  '#FF1E27', // Bright Ruby
-  '#B80D17', // Dark Crimson
-  '#FF007F', // Vivid Magenta
-  '#E11D48', // Electric Rose
-  '#EC4899', // Hot Pink
-  '#D946EF', // Fuchsia
-  '#8B5CF6', // Royal Violet
-  '#7C3AED', // Deep Purple
-  '#6366F1', // Indigo
-  '#00F0FF', // Electric Cyan
-  '#06B6D4', // Deep Cyan
-  '#0EA5E9', // Sky Azure
-  '#38BDF8', // Light Blue
-  '#FFB800', // Golden Amber
-  '#F59E0B', // Warm Amber
-  '#FBBF24', // Yellow Gold
-  '#10B981', // Emerald
-  '#34D399', // Mint Green
-  '#FFFFFF', // Specular Light
+// Cinematic palette: Red, White, Blue, Purple + subtle accent tones
+interface ColorDef {
+  rgb: [number, number, number];
+  glowRgb: [number, number, number];
+}
+
+const STREAK_PALETTE: ColorDef[] = [
+  // Crimson / Ruby Red
+  { rgb: [245, 22, 36], glowRgb: [229, 9, 20] },
+  { rgb: [255, 55, 72], glowRgb: [235, 20, 45] },
+  // Pure Specular White / Ice White
+  { rgb: [255, 255, 255], glowRgb: [190, 220, 255] },
+  { rgb: [240, 246, 255], glowRgb: [130, 185, 255] },
+  // Electric / Royal Blue & Cyan
+  { rgb: [42, 130, 255], glowRgb: [37, 99, 235] },
+  { rgb: [0, 212, 255], glowRgb: [14, 165, 233] },
+  // Deep Purple / Violet / Magenta
+  { rgb: [158, 76, 255], glowRgb: [124, 58, 237] },
+  { rgb: [217, 70, 239], glowRgb: [168, 85, 247] },
+  { rgb: [255, 36, 138], glowRgb: [225, 29, 72] },
+  // Subtle Warm Amber Accent for depth
+  { rgb: [255, 194, 72], glowRgb: [245, 158, 11] },
 ];
 
-interface MicroRibbon {
-  // Stroke index on letter M:
-  // 0: Left vertical pillar
-  // 1: Left diagonal
-  // 2: Right diagonal
-  // 3: Right vertical pillar
-  stroke: 0 | 1 | 2 | 3;
-  // Normalized offset across stroke width (-0.5 to 0.5)
-  u: number;
-  // Normalized offset along stroke length (0 to 1)
-  v: number;
-  // Base 3D depth in tunnel
-  depthZ: number;
-  // Extension speed along Z axis
-  zSpeed: number;
-  // Lateral dispersion angle during camera plunge
-  dispersionX: number;
-  dispersionY: number;
-  // Ribbon visual dimensions
-  width: number;
-  length: number;
-  // Color properties
-  color: string;
-  initialRed: string;
+interface PerspectiveStreak {
+  // Normalized trajectory vector radiating from upper portal toward viewer
+  dirX: number;
+  dirY: number;
+  // Lateral emitter spread inside upper portal
+  emitterOffsetX: number;
+  emitterOffsetY: number;
+  // Spawn delay & cycle speed along Z axis
+  delaySec: number;
+  speedZ: number;
+  startZ: number;
+  beamLengthZ: number;
+  baseWidth: number;
+  brightness: number;
+  color: ColorDef;
+  isSideSweep: boolean;
+}
+
+interface DepthParticle {
+  dirX: number;
+  dirY: number;
+  emitterOffsetX: number;
+  emitterOffsetY: number;
+  delaySec: number;
+  speedZ: number;
+  startZ: number;
+  size: number;
   alpha: number;
+  twinkleSpeed: number;
+  twinklePhase: number;
+  color: ColorDef;
+}
+
+function rgbaStr(rgb: [number, number, number], a: number): string {
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
 }
 
 export default function MovieHubIntro({
@@ -218,7 +228,13 @@ export default function MovieHubIntro({
   const audioRef = useRef<CinematicAudioEngine | null>(null);
   const completedRef = useRef(false);
 
-  // Initialize and trigger audio
+  // Store callback and display props in refs so re-renders NEVER restart the intro animation
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const metaRef = useRef({ title, isSeries, seasonNumber, episodeLabel });
+  metaRef.current = { title, isSeries, seasonNumber, episodeLabel };
+
+  // Initialize and trigger audio once on mount
   useEffect(() => {
     const audio = new CinematicAudioEngine();
     audioRef.current = audio;
@@ -230,8 +246,53 @@ export default function MovieHubIntro({
     };
   }, []);
 
-  // Main High-Precision Canvas 2D + 3D Perspective Animation Engine
-  // Total Duration: 4400ms (4.4 seconds), matching the Netflix 2019 reference timing
+  // Native capture-phase blocker on intro container so NO touch, swipe, pointer, click, or wheel
+  // can ever reach the underlying VideoPlayerModal or interrupt the intro.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const blockEvent = (e: Event) => {
+      audioRef.current?.resumeIfNeeded();
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+      e.stopPropagation();
+      if (typeof (e as any).stopImmediatePropagation === 'function') {
+        (e as any).stopImmediatePropagation();
+      }
+    };
+
+    const events = [
+      'touchstart',
+      'touchmove',
+      'touchend',
+      'touchcancel',
+      'pointerdown',
+      'pointermove',
+      'pointerup',
+      'pointercancel',
+      'mousedown',
+      'mouseup',
+      'mousemove',
+      'click',
+      'dblclick',
+      'wheel',
+      'contextmenu',
+    ];
+
+    events.forEach((evt) => {
+      el.addEventListener(evt, blockEvent, { capture: true, passive: false });
+    });
+
+    return () => {
+      events.forEach((evt) => {
+        el.removeEventListener(evt, blockEvent, { capture: true });
+      });
+    };
+  }, []);
+
+  // Main Canvas 3D Perspective Animation Engine (runs once per mount, uninterruptible)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -246,100 +307,224 @@ export default function MovieHubIntro({
       if (!canvas) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
-      canvas.width = Math.floor(rect.width * dpr);
-      canvas.height = Math.floor(rect.height * dpr);
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
     };
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
 
-    // Build 280+ micro-ribbons mapped to the 4 ribbon bars of the letter "M"
-    const NUM_RIBBONS = 280;
-    const ribbons: MicroRibbon[] = Array.from({ length: NUM_RIBBONS }, (_, i) => {
-      const stroke = (i % 4) as 0 | 1 | 2 | 3;
-      const spectrumColor = SPECTRUM_COLORS[i % SPECTRUM_COLORS.length];
-      const initialRed =
-        stroke === 1
-          ? '#FF1E27'
-          : stroke === 2
-          ? '#E50914'
-          : stroke === 0
-          ? '#B80D17'
-          : '#8C060D';
+    // Pre-generate 145 3D Perspective Light Streaks emerging from the UPPER PORTION of the screen
+    // and rushing FORWARD toward the viewer/camera while keeping the central M unobstructed.
+    const NUM_STREAKS = 145;
+    const streaks: PerspectiveStreak[] = Array.from({ length: NUM_STREAKS }, (_, i) => {
+      // Weighted distribution favoring Red, Blue, Purple, White
+      const paletteIdx =
+        i % 11 === 0
+          ? 2 // Pure White
+          : i % 11 === 1 || i % 11 === 5
+          ? 0 // Crimson Red
+          : i % 11 === 2 || i % 11 === 6
+          ? 4 // Electric Blue
+          : i % 11 === 3 || i % 11 === 7
+          ? 6 // Deep Purple
+          : i % STREAK_PALETTE.length;
+      const color = STREAK_PALETTE[paletteIdx];
+
+      // Create multi-directional forward fan in the upper hemisphere & flanking corridors
+      // Angle 0 = right, -PI/2 = straight up, PI = left.
+      // Upper arc (-172 deg to -8 deg) rushes forward & upward toward camera above M!
+      // Flanking corridor arcs (-8 to +26 deg, and +154 to +188 deg) sweep cleanly past sides of M!
+      const isSideSweep = i % 4 === 0;
+      let angle: number;
+      if (isSideSweep) {
+        const leftSide = i % 8 === 0;
+        angle = leftSide
+          ? Math.PI + (Math.random() - 0.35) * 0.58 // upper-left to side-left sweep
+          : (Math.random() - 0.65) * 0.58; // upper-right to side-right sweep
+      } else {
+        // Dense upper canopy burst (-168 deg to -12 deg) + slight shallow arc
+        const spread = (Math.random() - 0.5) * 2.75; // centered around straight up (-PI/2)
+        angle = -Math.PI / 2 + spread;
+      }
+
+      const radialSpeedScale = isSideSweep ? 0.55 + Math.random() * 0.75 : 0.38 + Math.random() * 0.85;
+      const dirX = Math.cos(angle) * radialSpeedScale;
+      const dirY = Math.sin(angle) * radialSpeedScale;
 
       return {
-        stroke,
-        u: (Math.random() - 0.5) * 0.96,
-        v: Math.random(),
-        depthZ: Math.random() * 2400 + 100,
-        zSpeed: Math.random() * 0.6 + 0.8,
-        dispersionX: (Math.random() - 0.5) * 2.2,
-        dispersionY: (Math.random() - 0.5) * 1.8,
-        width: Math.random() * 4.5 + 2.0,
-        length: Math.random() * 280 + 120,
-        color: spectrumColor,
-        initialRed,
-        alpha: Math.random() * 0.35 + 0.65,
+        dirX,
+        dirY,
+        emitterOffsetX: (Math.random() - 0.5) * 0.42, // Spread across upper emitter width
+        emitterOffsetY: (Math.random() - 0.5) * 0.09,
+        delaySec: (i / NUM_STREAKS) * 0.75 + Math.random() * 0.18,
+        speedZ: 1450 + Math.random() * 1400,
+        startZ: 2150 + Math.random() * 650,
+        beamLengthZ: 480 + Math.random() * 680,
+        baseWidth: 4.0 + Math.random() * 7.5,
+        brightness: 0.72 + Math.random() * 0.28,
+        color,
+        isSideSweep,
       };
     });
 
-    // Helper: calculate 2D coordinates for an anchor point on the letter "M"
-    const getStrokeAnchor = (
-      stroke: 0 | 1 | 2 | 3,
-      u: number, // Across ribbon width (-0.5 to 0.5)
-      v: number, // Along ribbon length (0 to 1)
+    // Pre-generate 115 3D Depth Particles rushing forward from upper portal
+    const NUM_PARTICLES = 115;
+    const particles: DepthParticle[] = Array.from({ length: NUM_PARTICLES }, (_, i) => {
+      const color = STREAK_PALETTE[i % STREAK_PALETTE.length];
+      const angle = -Math.PI / 2 + (Math.random() - 0.5) * 3.1;
+      const radial = 0.22 + Math.random() * 1.05;
+      return {
+        dirX: Math.cos(angle) * radial,
+        dirY: Math.sin(angle) * radial,
+        emitterOffsetX: (Math.random() - 0.5) * 0.5,
+        emitterOffsetY: (Math.random() - 0.5) * 0.12,
+        delaySec: Math.random() * 1.1,
+        speedZ: 1100 + Math.random() * 1500,
+        startZ: 1900 + Math.random() * 700,
+        size: 1.6 + Math.random() * 3.2,
+        alpha: 0.55 + Math.random() * 0.45,
+        twinkleSpeed: 6 + Math.random() * 10,
+        twinklePhase: Math.random() * Math.PI * 2,
+        color,
+      };
+    });
+
+    // Helper: Draw the exact Phase 1 Monolithic Red M Logo + optional rim glow
+    const drawMLogo = (
       cx: number,
       cy: number,
       mW: number,
       mH: number,
-      stemW: number
+      stemW: number,
+      alpha: number,
+      rimIntensity: number,
+      tSec: number
     ) => {
+      if (alpha <= 0.005) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      // Ambient Volumetric Red + Subtle Upper-Light Halo behind M
+      const haloRad = Math.max(mW, mH) * 1.3;
+      const haloGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, haloRad);
+      haloGrad.addColorStop(0, `rgba(229, 9, 20, ${(0.24 + rimIntensity * 0.12).toFixed(3)})`);
+      haloGrad.addColorStop(0.45, `rgba(145, 22, 68, ${(0.09 + rimIntensity * 0.08).toFixed(3)})`);
+      haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = haloGrad;
+      ctx.fillRect(cx - haloRad, cy - haloRad, haloRad * 2, haloRad * 2);
+
+      // Subtle dark contrast backing tightly hugging the M silhouette so M pops sharply
       const top = cy - mH / 2;
       const btm = cy + mH / 2;
       const left = cx - mW / 2;
       const right = cx + mW / 2;
-      const apexY = cy + mH * 0.30; // Center apex valley of "M"
+      const apexY = cy + mH * 0.3;
+      const centerInnerApexY = top + mH * 0.15;
 
-      switch (stroke) {
-        case 0: { // Left vertical pillar
-          const x = left + stemW * 0.5 + u * stemW;
-          const y = top + v * (btm - top);
-          return { x, y };
-        }
-        case 1: { // Left diagonal (top-left down to center apex)
-          const startX = left + stemW * 0.5;
-          const startY = top;
-          const endX = cx;
-          const endY = apexY;
-          const bx = startX + v * (endX - startX);
-          const by = startY + v * (endY - startY);
-          // Perpendicular offset for ribbon thickness
-          const dx = endX - startX;
-          const dy = endY - startY;
-          const len = Math.hypot(dx, dy) || 1;
-          const nx = -dy / len;
-          const ny = dx / len;
-          return { x: bx + nx * u * stemW, y: by + ny * u * stemW };
-        }
-        case 2: { // Right diagonal (center apex up to top-right)
-          const startX = cx;
-          const startY = apexY;
-          const endX = right - stemW * 0.5;
-          const endY = top;
-          const bx = startX + v * (endX - startX);
-          const by = startY + v * (endY - startY);
-          const dx = endX - startX;
-          const dy = endY - startY;
-          const len = Math.hypot(dx, dy) || 1;
-          const nx = -dy / len;
-          const ny = dx / len;
-          return { x: bx + nx * u * stemW, y: by + ny * u * stemW };
-        }
-        case 3: { // Right vertical pillar
-          const x = right - stemW * 0.5 + u * stemW;
-          const y = top + v * (btm - top);
-          return { x, y };
-        }
+      // Stroke 1: Left Vertical Pillar (Deep Shadow Crimson)
+      const gLeftPillar = ctx.createLinearGradient(left, top, left + stemW, btm);
+      gLeftPillar.addColorStop(0, '#B80D17');
+      gLeftPillar.addColorStop(0.5, '#E50914');
+      gLeftPillar.addColorStop(1, '#8C060D');
+      ctx.fillStyle = gLeftPillar;
+      ctx.beginPath();
+      ctx.moveTo(left, top);
+      ctx.lineTo(left + stemW, top);
+      ctx.lineTo(left + stemW, btm);
+      ctx.lineTo(left, btm);
+      ctx.closePath();
+      ctx.fill();
+
+      // Stroke 4: Right Vertical Pillar
+      const gRightPillar = ctx.createLinearGradient(right - stemW, top, right, btm);
+      gRightPillar.addColorStop(0, '#D40A13');
+      gRightPillar.addColorStop(0.5, '#E50914');
+      gRightPillar.addColorStop(1, '#7A040A');
+      ctx.fillStyle = gRightPillar;
+      ctx.beginPath();
+      ctx.moveTo(right - stemW, top);
+      ctx.lineTo(right, top);
+      ctx.lineTo(right, btm);
+      ctx.lineTo(right - stemW, btm);
+      ctx.closePath();
+      ctx.fill();
+
+      // Stroke 2: Left Diagonal (Radiant Ruby)
+      const gLeftDiag = ctx.createLinearGradient(left, top, cx, apexY);
+      gLeftDiag.addColorStop(0, '#FF2E36');
+      gLeftDiag.addColorStop(0.6, '#E50914');
+      gLeftDiag.addColorStop(1, '#99080F');
+      ctx.fillStyle = gLeftDiag;
+      ctx.beginPath();
+      ctx.moveTo(left, top);
+      ctx.lineTo(left + stemW * 1.05, top);
+      ctx.lineTo(cx + stemW * 0.2, apexY);
+      ctx.lineTo(cx - stemW * 0.2, apexY);
+      ctx.closePath();
+      ctx.fill();
+
+      // Stroke 3: Right Diagonal
+      const gRightDiag = ctx.createLinearGradient(cx, apexY, right, top);
+      gRightDiag.addColorStop(0, '#CC0810');
+      gRightDiag.addColorStop(0.5, '#E50914');
+      gRightDiag.addColorStop(1, '#FF2E36');
+      ctx.fillStyle = gRightDiag;
+      ctx.beginPath();
+      ctx.moveTo(cx - stemW * 0.2, apexY);
+      ctx.lineTo(cx + stemW * 0.2, apexY);
+      ctx.lineTo(right, top);
+      ctx.lineTo(right - stemW * 1.05, top);
+      ctx.closePath();
+      ctx.fill();
+
+      // Center Negative Triangular Space
+      ctx.fillStyle = '#000000';
+      ctx.beginPath();
+      ctx.moveTo(left + stemW, top);
+      ctx.lineTo(cx, centerInnerApexY);
+      ctx.lineTo(right - stemW, top);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crisp Beveled Specular Highlights
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.beginPath();
+      ctx.moveTo(left, top);
+      ctx.lineTo(left, btm);
+      ctx.moveTo(right, top);
+      ctx.lineTo(right, btm);
+      ctx.moveTo(left + stemW, top);
+      ctx.lineTo(cx, apexY);
+      ctx.lineTo(right - stemW, top);
+      ctx.stroke();
+
+      // Dynamic Upper Rim Lighting Reflection during the Streak Rush (1.0s – 3.2s)
+      if (rimIntensity > 0.01) {
+        const pulse = 0.75 + 0.25 * Math.sin(tSec * 6.5);
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.lineWidth = 2.4;
+        const rimGrad = ctx.createLinearGradient(left, top, right, top + mH * 0.35);
+        rimGrad.addColorStop(0, rgbaStr([255, 90, 120], 0.75 * rimIntensity * pulse));
+        rimGrad.addColorStop(0.35, rgbaStr([190, 140, 255], 0.85 * rimIntensity * pulse));
+        rimGrad.addColorStop(0.65, rgbaStr([100, 200, 255], 0.85 * rimIntensity * pulse));
+        rimGrad.addColorStop(1, rgbaStr([255, 255, 255], 0.75 * rimIntensity * pulse));
+        ctx.strokeStyle = rimGrad;
+        ctx.shadowColor = 'rgba(168, 85, 247, 0.85)';
+        ctx.shadowBlur = 14 * rimIntensity;
+        ctx.beginPath();
+        // Top edges catching light rushing down from upper screen
+        ctx.moveTo(left, top);
+        ctx.lineTo(left + stemW * 1.05, top);
+        ctx.lineTo(cx, apexY);
+        ctx.lineTo(right - stemW * 1.05, top);
+        ctx.lineTo(right, top);
+        ctx.stroke();
+        ctx.restore();
       }
+
+      ctx.restore();
     };
 
     const renderFrame = (now: number) => {
@@ -348,273 +533,358 @@ export default function MovieHubIntro({
       if (elapsed >= TOTAL_DURATION_MS) {
         if (!completedRef.current) {
           completedRef.current = true;
-          onComplete();
+          onCompleteRef.current();
         }
         return;
       }
 
       const w = canvas.width;
       const h = canvas.height;
+      const isPortrait = h >= w;
       const cx = w / 2;
-      const cy = h / 2 - h * 0.035;
+      // Place M slightly lower on portrait so upper screen has rich space for 3D light streaks
+      const cy = isPortrait ? h * 0.545 : h * 0.505;
 
-      // Base letter M dimensions
-      const baseSize = Math.min(w * 0.44, h * 0.48, 340);
+      // Base letter M dimensions (identical proportions to Phase 1 reveal)
+      const baseSize = Math.min(w * 0.44, h * 0.46, 350);
       const mW = baseSize * 0.95;
       const mH = baseSize * 0.88;
       const stemW = mW * 0.22;
+
+      // Upper screen 3D vanishing point where streaks emerge and rush forward toward viewer
+      const vanishX = cx;
+      const vanishY = isPortrait ? h * 0.145 : h * 0.13;
+      const FOCAL = Math.min(w, h) * 0.92;
 
       // 1. Pure cinematic black background
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, w, h);
 
-      // Phase Timing (Netflix 2019 reference timing curve):
-      // 0.0s – 1.0s: The monolithic red M stands in darkness, gentle slow push-in
-      // 1.0s – 1.6s: Impact boom! M fractures and unfolds into prismatic ribbons
-      // 1.6s – 3.2s: Camera plunges FORWARD into the M, ribbons stretch into 3D light corridor
-      // 3.2s – 4.0s: Camera breaks through into black; "MOVIE HUB" wordmark gleams
-      // 4.0s – 4.4s: Seamless dissolve to black -> instant playback starts
+      // Phase Timeline:
+      // 0.00s – 1.05s: Exact Phase 1 M logo reveal (slow gentle push-in 1.0 -> 1.06)
+      // 1.00s – 3.35s: Upper-screen colorful 3D light streaks + particles rush FORWARD toward camera;
+      //                M logo stays crisp, prominent, and UNOBSTRUCTED
+      // 3.10s – 3.45s: M & streaks conclude cleanly
+      // 3.30s – 4.10s: "MOVIE HUB" wordmark reveal
+      // 4.05s – 4.40s: Seamless dissolve to black -> playback starts immediately
       const tSec = elapsed / 1000;
 
-      // Camera Z-Position:
-      // 0 to 1.0s: z = 0 (subtle scale 1.0 -> 1.06)
-      // 1.0s to 3.4s: z accelerates from 0 to 2200 (plunging through the letter)
-      let camZ = 0;
-      let initialPushScale = 1.0;
-
-      if (tSec < 1.0) {
-        initialPushScale = 1.0 + tSec * 0.06;
+      // Subtle push-in on Phase 1 (identical to existing M reveal)
+      let logoScale = 1.0;
+      if (tSec < 1.05) {
+        logoScale = 1.0 + (tSec / 1.05) * 0.06;
+      } else if (tSec < 3.1) {
+        // Gentle cinematic breathing scale during streak rush
+        logoScale = 1.06 + Math.sin(((tSec - 1.05) / 2.05) * Math.PI) * 0.025;
       } else {
-        initialPushScale = 1.06;
-        const plungeProg = Math.min(1, (tSec - 1.0) / 2.3);
-        // Exponential plunge acceleration
-        camZ = Math.pow(plungeProg, 2.3) * 2300;
+        const exitT = Math.min(1, (tSec - 3.1) / 0.35);
+        logoScale = 1.06 + exitT * 0.18;
       }
 
-      // Spectrum color blend factor:
-      // 0 at t < 1.0s (100% crimson red)
-      // 1 at t >= 1.5s (full vibrant prismatic colors)
-      const spectrumProg = Math.min(1, Math.max(0, (tSec - 1.0) / 0.5));
+      const logoAlpha =
+        tSec < 3.08
+          ? 1.0
+          : Math.max(0, 1.0 - (tSec - 3.08) / 0.34);
 
-      // Perspective camera focal length
-      const FOCAL = 700;
-
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(initialPushScale, initialPushScale);
-      ctx.translate(-cx, -cy);
+      const rushEnvelope =
+        tSec < 0.98
+          ? 0
+          : tSec < 1.32
+          ? (tSec - 0.98) / 0.34
+          : tSec < 2.95
+          ? 1.0
+          : Math.max(0, 1.0 - (tSec - 2.95) / 0.45);
 
       // ---------------------------------------------------------------------
-      // PHASE 1: SOLID RED CAPITAL "M" (Visible during 0.0s – 1.5s)
+      // LAYER A: UPPER PORTION VOLUMETRIC CINEMATIC AURORA & DEPTH LIGHTING
       // ---------------------------------------------------------------------
-      const solidFadeOut = Math.max(0, 1 - Math.max(0, (tSec - 1.1) / 0.45));
-      if (solidFadeOut > 0) {
-        ctx.globalAlpha = solidFadeOut;
+      if (rushEnvelope > 0.01) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
 
-        // Ambient Volumetric Red Halo behind M
-        const haloRad = Math.max(mW, mH) * 1.25;
-        const haloGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, haloRad);
-        haloGrad.addColorStop(0, 'rgba(229, 9, 20, 0.22)');
-        haloGrad.addColorStop(0.5, 'rgba(184, 13, 23, 0.08)');
-        haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = haloGrad;
-        ctx.fillRect(cx - haloRad, cy - haloRad, haloRad * 2, haloRad * 2);
+        const pulse = 0.88 + 0.12 * Math.sin(tSec * 5.2);
+        const upperGlowRadiusX = w * 0.72;
+        const upperGlowRadiusY = h * 0.32;
 
-        const top = cy - mH / 2;
-        const btm = cy + mH / 2;
-        const left = cx - mW / 2;
-        const right = cx + mW / 2;
-        const apexY = cy + mH * 0.30;
-        const centerInnerApexY = top + mH * 0.15;
+        // Multi-color upper rift aura (Purple -> Blue -> Red -> White core)
+        ctx.save();
+        ctx.translate(vanishX, vanishY);
+        ctx.scale(1, upperGlowRadiusY / Math.max(1, upperGlowRadiusX));
 
-        // Stroke 1: Left Vertical Pillar (Deep Shadow Crimson)
-        const gLeftPillar = ctx.createLinearGradient(left, top, left + stemW, btm);
-        gLeftPillar.addColorStop(0, '#B80D17');
-        gLeftPillar.addColorStop(0.5, '#E50914');
-        gLeftPillar.addColorStop(1, '#8C060D');
-        ctx.fillStyle = gLeftPillar;
+        const auraGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, upperGlowRadiusX);
+        auraGrad.addColorStop(0, rgbaStr([255, 255, 255], 0.42 * rushEnvelope * pulse));
+        auraGrad.addColorStop(0.18, rgbaStr([120, 195, 255], 0.36 * rushEnvelope * pulse));
+        auraGrad.addColorStop(0.42, rgbaStr([168, 85, 247], 0.28 * rushEnvelope * pulse));
+        auraGrad.addColorStop(0.7, rgbaStr([229, 9, 20], 0.18 * rushEnvelope * pulse));
+        auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = auraGrad;
         ctx.beginPath();
-        ctx.moveTo(left, top);
-        ctx.lineTo(left + stemW, top);
-        ctx.lineTo(left + stemW, btm);
-        ctx.lineTo(left, btm);
-        ctx.closePath();
+        ctx.arc(0, 0, upperGlowRadiusX, 0, Math.PI * 2);
         ctx.fill();
+        ctx.restore();
 
-        // Stroke 4: Right Vertical Pillar
-        const gRightPillar = ctx.createLinearGradient(right - stemW, top, right, btm);
-        gRightPillar.addColorStop(0, '#D40A13');
-        gRightPillar.addColorStop(0.5, '#E50914');
-        gRightPillar.addColorStop(1, '#7A040A');
-        ctx.fillStyle = gRightPillar;
-        ctx.beginPath();
-        ctx.moveTo(right - stemW, top);
-        ctx.lineTo(right, top);
-        ctx.lineTo(right, btm);
-        ctx.lineTo(right - stemW, btm);
-        ctx.closePath();
-        ctx.fill();
+        // Lateral blue & red horizon flare wisps in upper portion
+        const leftFlare = ctx.createRadialGradient(
+          cx - w * 0.26,
+          vanishY + h * 0.03,
+          0,
+          cx - w * 0.26,
+          vanishY + h * 0.03,
+          w * 0.45
+        );
+        leftFlare.addColorStop(0, rgbaStr([229, 9, 20], 0.24 * rushEnvelope));
+        leftFlare.addColorStop(0.5, rgbaStr([168, 85, 247], 0.1 * rushEnvelope));
+        leftFlare.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = leftFlare;
+        ctx.fillRect(0, 0, w, h * 0.55);
 
-        // Stroke 2: Left Diagonal (Radiant Ruby)
-        const gLeftDiag = ctx.createLinearGradient(left, top, cx, apexY);
-        gLeftDiag.addColorStop(0, '#FF2E36');
-        gLeftDiag.addColorStop(0.6, '#E50914');
-        gLeftDiag.addColorStop(1, '#99080F');
-        ctx.fillStyle = gLeftDiag;
-        ctx.beginPath();
-        ctx.moveTo(left, top);
-        ctx.lineTo(left + stemW * 1.05, top);
-        ctx.lineTo(cx + stemW * 0.2, apexY);
-        ctx.lineTo(cx - stemW * 0.2, apexY);
-        ctx.closePath();
-        ctx.fill();
+        const rightFlare = ctx.createRadialGradient(
+          cx + w * 0.26,
+          vanishY + h * 0.03,
+          0,
+          cx + w * 0.26,
+          vanishY + h * 0.03,
+          w * 0.45
+        );
+        rightFlare.addColorStop(0, rgbaStr([37, 99, 235], 0.24 * rushEnvelope));
+        rightFlare.addColorStop(0.5, rgbaStr([56, 189, 248], 0.1 * rushEnvelope));
+        rightFlare.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = rightFlare;
+        ctx.fillRect(0, 0, w, h * 0.55);
 
-        // Stroke 3: Right Diagonal
-        const gRightDiag = ctx.createLinearGradient(cx, apexY, right, top);
-        gRightDiag.addColorStop(0, '#CC0810');
-        gRightDiag.addColorStop(0.5, '#E50914');
-        gRightDiag.addColorStop(1, '#FF2E36');
-        ctx.fillStyle = gRightDiag;
-        ctx.beginPath();
-        ctx.moveTo(cx - stemW * 0.2, apexY);
-        ctx.lineTo(cx + stemW * 0.2, apexY);
-        ctx.lineTo(right, top);
-        ctx.lineTo(right - stemW * 1.05, top);
-        ctx.closePath();
-        ctx.fill();
-
-        // Center Negative Triangular Space
-        ctx.fillStyle = '#000000';
-        ctx.beginPath();
-        ctx.moveTo(left + stemW, top);
-        ctx.lineTo(cx, centerInnerApexY);
-        ctx.lineTo(right - stemW, top);
-        ctx.closePath();
-        ctx.fill();
-
-        // Crisp Beveled Specular Highlights
-        ctx.lineWidth = 1.6;
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-        ctx.beginPath();
-        ctx.moveTo(left, top);
-        ctx.lineTo(left, btm);
-        ctx.moveTo(right, top);
-        ctx.lineTo(right, btm);
-        ctx.moveTo(left + stemW, top);
-        ctx.lineTo(cx, apexY);
-        ctx.lineTo(right - stemW, top);
-        ctx.stroke();
-
-        ctx.globalAlpha = 1.0;
+        ctx.restore();
       }
 
       // ---------------------------------------------------------------------
-      // PHASE 2 & 3: 3D PRISMATIC RIBBON LIGHT TUNNEL (Netflix 2019 Climax)
+      // LAYER B: 3D PERSPECTIVE LIGHT STREAKS & PARTICLES RUSHING TOWARD CAMERA
+      // Drawn behind the crisp M foreground silhouette so the M is NEVER covered
       // ---------------------------------------------------------------------
-      if (tSec >= 1.0 && tSec <= 3.8) {
-        ctx.globalCompositeOperation = 'screen'; // Luminous optical light blending
+      if (rushEnvelope > 0.01) {
+        const streakElapsed = tSec - 0.98;
+        const unitSpan = Math.max(w, h) * 0.95;
 
-        // Sort ribbons back-to-front for proper 3D perspective layering
-        const sortedRibbons = [...ribbons].sort((a, b) => {
-          const zA = a.depthZ - camZ;
-          const zB = b.depthZ - camZ;
-          return zB - zA;
-        });
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
 
-        sortedRibbons.forEach((ribbon) => {
-          // Current Z depth relative to advancing camera
-          const relativeZ = ribbon.depthZ - camZ;
+        // 1. Render 3D Perspective Light Streaks rushing forward toward viewer
+        for (let i = 0; i < streaks.length; i++) {
+          const s = streaks[i];
+          const localT = streakElapsed - s.delaySec;
+          if (localT <= 0) continue;
 
-          // If ribbon is behind camera, discard or fade out
-          if (relativeZ < -150) return;
+          // Wrap smoothly once during middle rush so density stays rich, then clear cleanly before 3.35s
+          const rawDist = localT * s.speedZ;
+          const totalTravel = s.startZ + s.beamLengthZ + 260;
+          const loopIdx = Math.floor(rawDist / totalTravel);
+          // Do not respawn new loops after 2.35s so beams rush past camera and clear naturally
+          if (loopIdx > 0 && tSec > 2.35) continue;
 
-          // 3D Perspective Projection
-          const scale = FOCAL / (FOCAL + Math.max(1, relativeZ));
+          const zHead = s.startZ - (rawDist % totalTravel);
+          // Exponential forward acceleration feel near camera
+          const accelProgress = Math.max(0, 1 - zHead / s.startZ);
+          const zHeadAccel = zHead - Math.pow(accelProgress, 2.2) * 320;
+          const zTail = zHeadAccel + s.beamLengthZ * (1 + accelProgress * 0.85);
 
-          // Base anchor on letter "M"
-          const anchor = getStrokeAnchor(
-            ribbon.stroke,
-            ribbon.u,
-            ribbon.v,
-            cx,
-            cy,
-            mW,
-            mH,
-            stemW
-          );
+          if (zTail < 15) continue; // Already passed behind camera
 
-          // As camera advances, ribbons stretch outward from center
-          const stretchFactor = Math.max(0, (tSec - 1.0) / 1.5);
-          const lateralX = ribbon.dispersionX * stretchFactor * mW * 0.45;
-          const lateralY = ribbon.dispersionY * stretchFactor * mH * 0.35;
+          const clampedZHead = Math.max(18, zHeadAccel);
+          const clampedZTail = Math.max(clampedZHead + 20, zTail);
 
-          const projX = cx + (anchor.x - cx + lateralX) * scale;
-          const projY = cy + (anchor.y - cy + lateralY) * scale;
+          const scaleHead = FOCAL / (FOCAL + clampedZHead);
+          const scaleTail = FOCAL / (FOCAL + clampedZTail);
 
-          // Ribbon dimensions scaled with perspective
-          const rH = ribbon.length * scale * (1 + stretchFactor * 1.5);
-          const rW = ribbon.width * scale * (1 + stretchFactor * 0.8);
+          // Emitter anchor inside upper screen area
+          const ox = vanishX + s.emitterOffsetX * w;
+          const oy = vanishY + s.emitterOffsetY * h;
 
-          // Color transition: pure red -> rich prismatic spectrum
-          const ribbonColor = spectrumProg > 0.5 ? ribbon.color : ribbon.initialRed;
+          // World X/Y grows with (startZ - z) so streaks emerge in upper area and fan outward toward camera
+          const travelHead = Math.max(20, s.startZ - clampedZHead + 180);
+          const travelTail = Math.max(10, s.startZ - clampedZTail + 180);
 
-          // Fade out as camera approaches/passes the ribbon
-          let alpha = ribbon.alpha;
-          if (relativeZ < 200) {
-            alpha *= Math.max(0, relativeZ / 200);
-          }
-          // Global tunnel fade out towards phase 4
-          if (tSec > 3.0) {
-            alpha *= Math.max(0, 1 - (tSec - 3.0) / 0.7);
-          }
+          const hx = ox + s.dirX * travelHead * scaleHead * 0.52 * (unitSpan / 800);
+          const hy = oy + s.dirY * travelHead * scaleHead * 0.52 * (unitSpan / 800);
+          const tx = ox + s.dirX * travelTail * scaleTail * 0.52 * (unitSpan / 800);
+          const ty = oy + s.dirY * travelTail * scaleTail * 0.52 * (unitSpan / 800);
 
-          if (alpha <= 0.01) return;
+          const dx = hx - tx;
+          const dy = hy - ty;
+          const segLen = Math.hypot(dx, dy);
+          if (segLen < 2) continue;
 
-          // Luminous vertical light strip with glowing gradient edges
-          const grad = ctx.createLinearGradient(projX, projY - rH / 2, projX, projY + rH / 2);
-          grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-          grad.addColorStop(0.2, ribbonColor);
-          grad.addColorStop(0.5, '#FFFFFF'); // Hot white core
-          grad.addColorStop(0.8, ribbonColor);
-          grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          // Perpendicular unit vector for tapered 3D beam polygon
+          const nx = -dy / segLen;
+          const ny = dx / segLen;
 
-          ctx.fillStyle = grad;
-          ctx.globalAlpha = Math.min(1, alpha * 1.15);
+          // Perspective-expanded half widths (thin distant tail -> broad approaching beam)
+          const wTail = Math.max(0.5, s.baseWidth * scaleTail * 0.38);
+          const wHead = Math.max(1.4, s.baseWidth * scaleHead * (1.55 + accelProgress * 1.4));
 
-          // Draw the vertical spectral strip
+          // Smooth depth fade-in from portal & fade-out right before clipping past lens
+          const spawnFade = Math.min(1, accelProgress * 4.5);
+          const nearClipFade = clampedZHead < 130 ? Math.max(0, clampedZHead / 130) : 1;
+          const alpha = s.brightness * rushEnvelope * spawnFade * nearClipFade;
+          if (alpha <= 0.015) continue;
+
+          // Pass 1: Wide outer bloom + motion blur envelope
+          const bloomMult = 2.7;
+          const outerGrad = ctx.createLinearGradient(tx, ty, hx, hy);
+          outerGrad.addColorStop(0, rgbaStr(s.color.glowRgb, 0));
+          outerGrad.addColorStop(0.35, rgbaStr(s.color.glowRgb, alpha * 0.24));
+          outerGrad.addColorStop(0.85, rgbaStr(s.color.rgb, alpha * 0.42));
+          outerGrad.addColorStop(1, rgbaStr([255, 255, 255], alpha * 0.18));
+
+          ctx.fillStyle = outerGrad;
           ctx.beginPath();
-          ctx.rect(projX - rW / 2, projY - rH / 2, rW, rH);
+          ctx.moveTo(tx - nx * wTail * bloomMult, ty - ny * wTail * bloomMult);
+          ctx.lineTo(tx + nx * wTail * bloomMult, ty + ny * wTail * bloomMult);
+          ctx.lineTo(hx + nx * wHead * bloomMult, hy + ny * wHead * bloomMult);
+          ctx.lineTo(hx - nx * wHead * bloomMult, hy - ny * wHead * bloomMult);
+          ctx.closePath();
           ctx.fill();
-        });
 
-        // Central Impact Flash Flare (1.0s – 1.4s)
-        if (tSec >= 1.0 && tSec <= 1.45) {
-          const flashProg = (tSec - 1.0) / 0.45;
-          const flashAlpha = Math.sin(flashProg * Math.PI) * 0.85;
-          const flashRad = mW * (0.5 + flashProg * 1.2);
-          const flashGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, flashRad);
-          flashGrad.addColorStop(0, `rgba(255, 255, 255, ${flashAlpha})`);
-          flashGrad.addColorStop(0.35, `rgba(229, 9, 20, ${flashAlpha * 0.7})`);
-          flashGrad.addColorStop(0.7, `rgba(139, 92, 246, ${flashAlpha * 0.3})`);
+          // Pass 2: Saturated luminous 3D light beam core
+          const coreGrad = ctx.createLinearGradient(tx, ty, hx, hy);
+          coreGrad.addColorStop(0, rgbaStr(s.color.rgb, 0));
+          coreGrad.addColorStop(0.28, rgbaStr(s.color.rgb, alpha * 0.65));
+          coreGrad.addColorStop(0.75, rgbaStr(s.color.rgb, alpha * 0.95));
+          coreGrad.addColorStop(0.94, rgbaStr([255, 255, 255], alpha));
+          coreGrad.addColorStop(1, rgbaStr([255, 255, 255], alpha * 0.3));
+
+          ctx.fillStyle = coreGrad;
+          ctx.beginPath();
+          ctx.moveTo(tx - nx * wTail, ty - ny * wTail);
+          ctx.lineTo(tx + nx * wTail, ty + ny * wTail);
+          ctx.lineTo(hx + nx * wHead, hy + ny * wHead);
+          ctx.lineTo(hx - nx * wHead, hy - ny * wHead);
+          ctx.closePath();
+          ctx.fill();
+
+          // Pass 3: Hot specular leading edge filament
+          const filTail = wTail * 0.4;
+          const filHead = wHead * 0.42;
+          const filGrad = ctx.createLinearGradient(
+            tx + dx * 0.45,
+            ty + dy * 0.45,
+            hx,
+            hy
+          );
+          filGrad.addColorStop(0, rgbaStr([255, 255, 255], 0));
+          filGrad.addColorStop(0.65, rgbaStr([255, 255, 255], alpha * 0.85));
+          filGrad.addColorStop(1, rgbaStr([255, 255, 255], alpha * 0.25));
+
+          ctx.fillStyle = filGrad;
+          ctx.beginPath();
+          ctx.moveTo(tx + dx * 0.45 - nx * filTail, ty + dy * 0.45 - ny * filTail);
+          ctx.lineTo(tx + dx * 0.45 + nx * filTail, ty + dy * 0.45 + ny * filTail);
+          ctx.lineTo(hx + nx * filHead, hy + ny * filHead);
+          ctx.lineTo(hx - nx * filHead, hy - ny * filHead);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // 2. Render Cinematic 3D Depth Particles emerging from upper portal
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          const localT = streakElapsed - p.delaySec;
+          if (localT <= 0) continue;
+
+          const totalTravel = p.startZ + 220;
+          const rawDist = localT * p.speedZ;
+          const loopIdx = Math.floor(rawDist / totalTravel);
+          if (loopIdx > 0 && tSec > 2.45) continue;
+
+          const z = Math.max(20, p.startZ - (rawDist % totalTravel));
+          const accel = Math.max(0, 1 - z / p.startZ);
+          const scale = FOCAL / (FOCAL + z);
+
+          const ox = vanishX + p.emitterOffsetX * w;
+          const oy = vanishY + p.emitterOffsetY * h;
+          const travel = Math.max(15, p.startZ - z + 150);
+
+          const px = ox + p.dirX * travel * scale * 0.56 * (unitSpan / 800);
+          const py = oy + p.dirY * travel * scale * 0.56 * (unitSpan / 800);
+
+          // Skip particles inside the central M silhouette bounding box so M stays spotless
+          const insideMZone =
+            Math.abs(px - cx) < mW * 0.52 &&
+            py > cy - mH * 0.5 &&
+            py < cy + mH * 0.5;
+          if (insideMZone) continue;
+
+          const twinkle = 0.65 + 0.35 * Math.sin(tSec * p.twinkleSpeed + p.twinklePhase);
+          const pAlpha =
+            p.alpha *
+            rushEnvelope *
+            twinkle *
+            Math.min(1, accel * 4) *
+            (z < 120 ? z / 120 : 1);
+
+          if (pAlpha <= 0.02) continue;
+
+          const rad = Math.max(0.8, p.size * scale * (1.2 + accel * 1.8));
+          const pGrad = ctx.createRadialGradient(px, py, 0, px, py, rad * 3.2);
+          pGrad.addColorStop(0, rgbaStr([255, 255, 255], pAlpha));
+          pGrad.addColorStop(0.35, rgbaStr(p.color.rgb, pAlpha * 0.85));
+          pGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+          ctx.fillStyle = pGrad;
+          ctx.beginPath();
+          ctx.arc(px, py, rad * 3.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Brief Impact Pulse Bloom in upper screen at t = 1.0s – 1.48s
+        if (tSec >= 1.0 && tSec <= 1.5) {
+          const flashProg = (tSec - 1.0) / 0.5;
+          const flashAlpha = Math.sin(flashProg * Math.PI) * 0.72;
+          const flashRad = w * (0.28 + flashProg * 0.55);
+          const flashGrad = ctx.createRadialGradient(vanishX, vanishY, 0, vanishX, vanishY, flashRad);
+          flashGrad.addColorStop(0, rgbaStr([255, 255, 255], flashAlpha));
+          flashGrad.addColorStop(0.3, rgbaStr([96, 165, 250], flashAlpha * 0.75));
+          flashGrad.addColorStop(0.6, rgbaStr([168, 85, 247], flashAlpha * 0.48));
+          flashGrad.addColorStop(0.85, rgbaStr([229, 9, 20], flashAlpha * 0.24));
           flashGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
           ctx.fillStyle = flashGrad;
           ctx.beginPath();
-          ctx.arc(cx, cy, flashRad, 0, Math.PI * 2);
+          ctx.arc(vanishX, vanishY, flashRad, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.globalAlpha = 1.0;
+        ctx.restore();
       }
 
-      ctx.restore();
+      // ---------------------------------------------------------------------
+      // LAYER C: FOREGROUND CRISP RED "M" LOGO (Always Clear & Unobstructed!)
+      // ---------------------------------------------------------------------
+      if (logoAlpha > 0.005) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(logoScale, logoScale);
+        ctx.translate(-cx, -cy);
+
+        // Soft protective dark vignette tight around M center so streaks framing M never wash it out
+        if (rushEnvelope > 0.05) {
+          const shieldRad = Math.max(mW, mH) * 0.85;
+          const shield = ctx.createRadialGradient(cx, cy, mW * 0.15, cx, cy, shieldRad);
+          shield.addColorStop(0, rgbaStr([0, 0, 0], 0.72 * rushEnvelope * logoAlpha));
+          shield.addColorStop(0.6, rgbaStr([0, 0, 0], 0.38 * rushEnvelope * logoAlpha));
+          shield.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = shield;
+          ctx.beginPath();
+          ctx.arc(cx, cy, shieldRad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        drawMLogo(cx, cy, mW, mH, stemW, logoAlpha, rushEnvelope, tSec);
+        ctx.restore();
+      }
 
       // ---------------------------------------------------------------------
-      // PHASE 4: "MOVIE HUB" BRAND REVEAL (3.2s – 4.1s)
+      // LAYER D: "MOVIE HUB" WORDMARK REVEAL (3.25s – 4.15s)
       // ---------------------------------------------------------------------
-      if (tSec >= 3.2 && tSec <= 4.2) {
-        const brandProg = Math.min(1, (tSec - 3.2) / 0.55);
+      if (tSec >= 3.25 && tSec <= 4.2) {
+        const brandProg = Math.min(1, (tSec - 3.25) / 0.45);
         const brandAlpha = brandProg * Math.max(0, 1 - Math.max(0, (tSec - 3.85) / 0.35));
 
         ctx.save();
@@ -622,13 +892,12 @@ export default function MovieHubIntro({
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        const fontSize = Math.max(16, Math.min(w * 0.052, 28));
-        const letterSpacingPx = Math.floor(fontSize * 0.45);
+        const fontSize = Math.max(18, Math.min(w * 0.054, 30));
+        const letterSpacingPx = Math.floor(fontSize * 0.42);
         ctx.font = `900 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
 
-        // Crimson halo glow behind wordmark
-        ctx.shadowColor = 'rgba(229, 9, 20, 0.75)';
-        ctx.shadowBlur = 22;
+        ctx.shadowColor = 'rgba(229, 9, 20, 0.8)';
+        ctx.shadowBlur = 24;
         ctx.fillStyle = '#FFFFFF';
 
         const brandText = 'MOVIE HUB';
@@ -638,31 +907,31 @@ export default function MovieHubIntro({
 
         let curX = cx - totalW / 2;
         chars.forEach((ch, idx) => {
-          ctx.fillText(ch, curX + charWidths[idx] / 2, cy);
+          ctx.fillText(ch, curX + charWidths[idx] / 2, h * 0.5);
           curX += charWidths[idx] + letterSpacingPx;
         });
 
-        // Content subtitle (Episode or Movie title)
-        if (title && brandProg > 0.4) {
+        const { title: mTitle, isSeries: mIsSeries, seasonNumber: mSeason, episodeLabel: mEp } = metaRef.current;
+        if (mTitle && brandProg > 0.35) {
           ctx.shadowBlur = 0;
-          ctx.globalAlpha = brandAlpha * 0.75;
+          ctx.globalAlpha = brandAlpha * 0.78;
           const subFontSize = Math.max(11, Math.min(w * 0.026, 13));
           ctx.font = `600 ${subFontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
           ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
 
           const epTag =
-            isSeries && seasonNumber !== undefined && episodeLabel
-              ? `S${String(seasonNumber).padStart(2, '0')} · E${episodeLabel}`
+            mIsSeries && mSeason !== undefined && mEp
+              ? `S${String(mSeason).padStart(2, '0')} · E${mEp}`
               : '';
-          const displaySub = [epTag, title].filter(Boolean).join(' — ');
-          ctx.fillText(displaySub, cx, cy + fontSize * 1.5);
+          const displaySub = [epTag, mTitle].filter(Boolean).join(' — ');
+          ctx.fillText(displaySub, cx, h * 0.5 + fontSize * 1.55);
         }
 
         ctx.restore();
       }
 
       // ---------------------------------------------------------------------
-      // PHASE 5: DISSOLVE TO BLACK (4.1s – 4.4s) -> VIDEO STARTS
+      // LAYER E: DISSOLVE TO BLACK (4.05s – 4.40s) -> VIDEO STARTS
       // ---------------------------------------------------------------------
       if (tSec >= 4.05) {
         const exitAlpha = Math.min(1, (tSec - 4.05) / 0.35);
@@ -679,10 +948,11 @@ export default function MovieHubIntro({
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', resizeCanvas);
     };
-  }, [onComplete, title, isSeries, seasonNumber, episodeLabel]);
+  }, []);
 
-  // Trap and absorb 100% of touches, gestures, and clicks so the intro CANNOT be dismissed early
+  // Synthetic React handlers as an additional layer of gesture blocking
   const absorbEvent = (e: React.SyntheticEvent) => {
+    audioRef.current?.resumeIfNeeded();
     e.preventDefault();
     e.stopPropagation();
   };
@@ -691,20 +961,24 @@ export default function MovieHubIntro({
     <div
       ref={containerRef}
       onClick={absorbEvent}
+      onDoubleClick={absorbEvent}
       onMouseDown={absorbEvent}
       onMouseUp={absorbEvent}
+      onMouseMove={absorbEvent}
       onPointerDown={absorbEvent}
       onPointerUp={absorbEvent}
       onPointerMove={absorbEvent}
+      onPointerCancel={absorbEvent}
       onTouchStart={absorbEvent}
       onTouchMove={absorbEvent}
       onTouchEnd={absorbEvent}
+      onTouchCancel={absorbEvent}
+      onWheel={absorbEvent}
       onContextMenu={absorbEvent}
       className="fixed inset-0 z-[120] w-full h-[100dvh] bg-black text-white flex items-center justify-center overflow-hidden select-none pointer-events-auto touch-none cursor-default"
       aria-label="Movie Hub Cinematic Intro"
       role="region"
     >
-      {/* 60fps / 120fps Canvas rendering the monolithic red M unfolding into the prismatic ribbon light corridor */}
       <canvas
         ref={canvasRef}
         className="absolute inset-0 w-full h-full block bg-black pointer-events-none"

@@ -19,6 +19,7 @@ import AndroidBottomNav from './components/AndroidBottomNav';
 import ReleaseNotificationBridge from './components/ReleaseNotificationBridge';
 import DownloadNotificationBar from './components/DownloadNotificationBar';
 import DownloadsPage from './components/DownloadsPage';
+import MyListPage from './components/MyListPage';
 import MePage from './components/MePage';
 import SettingsPage from './components/SettingsPage';
 import { syncAppPreferencesFromFirestore } from './services/userPreferencesService';
@@ -122,6 +123,7 @@ function AuthenticatedAppShell() {
           <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/downloads" element={<DownloadsPage />} />
+            <Route path="/my-list" element={<MyListPage />} />
             <Route path="/me" element={<MePage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route

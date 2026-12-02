@@ -198,6 +198,17 @@ async function getOfflineVideoChunks(videoId: string): Promise<OfflineVideoChunk
   }
 }
 
+export async function getOfflineVideoChunkProgress(
+  videoId: string
+): Promise<{ chunkCount: number; receivedBytes: number }> {
+  if (!videoId) return { chunkCount: 0, receivedBytes: 0 };
+  const chunks = await getOfflineVideoChunks(videoId);
+  if (chunks.length === 0) return { chunkCount: 0, receivedBytes: 0 };
+  const receivedBytes = chunks.reduce((acc, c) => acc + (c.blob?.size || 0), 0);
+  const maxIdx = chunks.reduce((acc, c) => Math.max(acc, Number(c.chunkIndex) || 0), -1);
+  return { chunkCount: Math.max(chunks.length, maxIdx + 1), receivedBytes };
+}
+
 export function checkNativeOfflineFileExists(localUri?: string): boolean {
   if (typeof window === 'undefined' || !Capacitor.isNativePlatform() || !localUri) {
     return false;

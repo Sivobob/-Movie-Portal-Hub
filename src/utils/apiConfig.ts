@@ -1,7 +1,11 @@
-export const CLOUD_RUN_BACKEND_URL = 'https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app';
-export const LIVE_BACKEND_URL = 'https://ais-dev-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app';
-export const PRE_BACKEND_URL = 'https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app';
-export const APP_VERSION = 'v3.5.349';
+export const CLOUD_RUN_BACKEND_URL = 'https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app';
+export const LIVE_BACKEND_URL = 'https://ais-dev-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app';
+export const PRE_BACKEND_URL = 'https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app';
+export const LEGACY_BACKEND_URLS = [
+  'https://ais-pre-v5uj5rxvcqhxjfo7x5ccyr-835315626292.asia-northeast1.run.app',
+  'https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app',
+];
+export const APP_VERSION = 'v3.5.351';
 
 const ENV_BACKEND_URL = (
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_BASE_URL) ||
@@ -241,12 +245,16 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
       : '';
 
     const staticCandidates = Array.from(
-      new Set([custom, currentOrigin, ENV_BACKEND_URL, PRE_BACKEND_URL, LIVE_BACKEND_URL, CLOUD_RUN_BACKEND_URL].filter(Boolean))
+      new Set(
+        [custom, currentOrigin, ENV_BACKEND_URL, PRE_BACKEND_URL, LIVE_BACKEND_URL, CLOUD_RUN_BACKEND_URL, ...LEGACY_BACKEND_URLS].filter(
+          Boolean
+        )
+      )
     );
 
     const checkResults = new Map<string, HealthCheckResult & { candidate: string }>();
     const probeCandidate = async (candidate: string) => {
-      const res = await checkBackendHealth(candidate, 1200);
+      const res = await checkBackendHealth(candidate, 3000);
       const entry = { candidate, ...res };
       checkResults.set(candidate, entry);
       return entry;

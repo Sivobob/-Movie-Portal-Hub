@@ -13,6 +13,8 @@ import {
   deleteOfflineVideo,
   finalizeOfflineChunkedVideo,
   formatBytesLabel,
+  getOfflineVideoChunkProgress,
+  hasOfflineVideo,
   requestPersistentOfflineStorage,
   saveOfflineVideoChunk,
 } from '../services/offlineStorage';
@@ -76,6 +78,8 @@ export interface StartDownloadParams {
 }
 
 const STORAGE_KEY = 'app_downloads';
+const ACTIVE_STORAGE_KEY = 'app_active_downloads_v1';
+const ACTIVE_META_STORAGE_KEY = 'app_active_download_meta_v1';
 
 interface StoreState {
   downloads: DownloadedItem[];
@@ -95,11 +99,42 @@ function loadInitialDownloads(): DownloadedItem[] {
   }
 }
 
+function loadInitialActiveDownloads(): ActiveDownload[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(ACTIVE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((d) => d && d.id && d.status !== 'completed')
+      .map((d) =>
+        d.status === 'downloading'
+          ? { ...d, status: 'paused' as const, speed: 'Paused', eta: 'Tap Resume' }
+          : d
+      );
+  } catch {
+    return [];
+  }
+}
+
 const storeState: StoreState = {
   downloads: loadInitialDownloads(),
-  activeDownloads: [],
+  activeDownloads: loadInitialActiveDownloads(),
   lastNotification: null,
 };
+
+function persistActiveDownloadsSnapshot() {
+  if (typeof window === 'undefined') return;
+  try {
+    const persistable = storeState.activeDownloads.filter((d) => d.status !== 'completed');
+    if (persistable.length === 0) {
+      localStorage.removeItem(ACTIVE_STORAGE_KEY);
+    } else {
+      localStorage.setItem(ACTIVE_STORAGE_KEY, JSON.stringify(persistable));
+    }
+  } catch {}
+}
 
 const listeners = new Set<() => void>();
 let notificationClearTimer: ReturnType<typeof setTimeout> | null = null;
@@ -146,6 +181,7 @@ function upsertActiveTask(task: ActiveDownload) {
   } else {
     storeState.activeDownloads = [task, ...storeState.activeDownloads];
   }
+  persistActiveDownloadsSnapshot();
   emitChange();
 }
 
@@ -155,6 +191,7 @@ function updateActiveTask(id: string, patch: Partial<ActiveDownload>) {
   const next = [...storeState.activeDownloads];
   next[idx] = { ...next[idx], ...patch };
   storeState.activeDownloads = next;
+  persistActiveDownloadsSnapshot();
   emitChange();
 }
 
@@ -162,6 +199,7 @@ function removeActiveTask(id: string) {
   const prevLen = storeState.activeDownloads.length;
   storeState.activeDownloads = storeState.activeDownloads.filter((d) => d.id !== id);
   if (storeState.activeDownloads.length !== prevLen) {
+    persistActiveDownloadsSnapshot();
     emitChange();
   }
 }
@@ -231,6 +269,7 @@ interface PendingTaskMeta {
   baseTitle: string;
   posterUrl: string;
   quality: string;
+  qualityTier?: VideoQualityTier | 'original';
   videoUrl: string;
   releaseYear: number;
   originalCategory: string;
@@ -242,7 +281,45 @@ interface PendingTaskMeta {
   estimatedTotalBytes: number;
 }
 
-const pendingTaskMetaMap = new Map<string, PendingTaskMeta>();
+function loadInitialTaskMetaMap(): Map<string, PendingTaskMeta> {
+  const map = new Map<string, PendingTaskMeta>();
+  if (typeof window === 'undefined') return map;
+  try {
+    const raw = localStorage.getItem(ACTIVE_META_STORAGE_KEY);
+    if (!raw) return map;
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj === 'object') {
+      for (const [k, v] of Object.entries(obj)) {
+        if (k && v && typeof v === 'object') {
+          map.set(k, v as PendingTaskMeta);
+        }
+      }
+    }
+  } catch {}
+  return map;
+}
+
+const pendingTaskMetaMap = loadInitialTaskMetaMap();
+
+function savePendingTaskMeta(id: string, meta: PendingTaskMeta) {
+  pendingTaskMetaMap.set(id, meta);
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(ACTIVE_META_STORAGE_KEY, JSON.stringify(Object.fromEntries(pendingTaskMetaMap.entries())));
+  } catch {}
+}
+
+function deletePendingTaskMeta(id: string) {
+  pendingTaskMetaMap.delete(id);
+  if (typeof window === 'undefined') return;
+  try {
+    if (pendingTaskMetaMap.size === 0) {
+      localStorage.removeItem(ACTIVE_META_STORAGE_KEY);
+    } else {
+      localStorage.setItem(ACTIVE_META_STORAGE_KEY, JSON.stringify(Object.fromEntries(pendingTaskMetaMap.entries())));
+    }
+  } catch {}
+}
 
 // Web active streaming runners (for real Pause/Resume/Cancel with progressive IndexedDB chunks)
 const RANGE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB slices
@@ -439,15 +516,20 @@ async function resolveDownloadUrls(
     };
   }
 
-  // Telegram video streams: always provide direct streaming URLs
+  // Telegram video streams: on native Android APK, prefer remote HTTPS backend so native background downloads survive screen-off
+  const remoteDirectUrl = remoteBase
+    ? `${remoteBase}/api/stream?url=${encodeURIComponent(trimmed)}&raw=1&download=1`
+    : '';
+  const localDirectUrl = localBase
+    ? `${localBase}/api/stream?url=${encodeURIComponent(trimmed)}&raw=1`
+    : '';
   const isNativeWithoutTranscode = isNative && !remoteBase;
   if (isNativeWithoutTranscode || (!wantsDownscale && recommendedMode === 'direct')) {
-    const streamUrl = localBase
-      ? `${localBase}/api/stream?url=${encodeURIComponent(trimmed)}&raw=1`
-      : buildAbsoluteDownloadUrl(`/api/stream?url=${encodeURIComponent(trimmed)}&raw=1`);
+    const primaryDirect = remoteDirectUrl || localDirectUrl || buildAbsoluteDownloadUrl(`/api/stream?url=${encodeURIComponent(trimmed)}&raw=1`);
+    const fallbackDirect = localDirectUrl || primaryDirect;
     return {
-      primaryUrl: streamUrl,
-      fallbackUrl: streamUrl,
+      primaryUrl: primaryDirect,
+      fallbackUrl: fallbackDirect,
       estimatedTotalBytes: probedFileSize > 0 ? probedFileSize : estBytes,
     };
   }
@@ -903,7 +985,7 @@ async function finalizeWebDownload(taskId: string, meta: PendingTaskMeta, runner
 
   addCompletedDownload(completedItem);
   webRunners.delete(taskId);
-  pendingTaskMetaMap.delete(taskId);
+  deletePendingTaskMeta(taskId);
 
   setGlobalNotification(`Downloaded: "${meta.baseTitle}" — Ready offline!`, 5000);
   pushBrowserSystemNotification(
@@ -979,7 +1061,7 @@ function syncNativeDownloadTasksFromBridge() {
           };
           addCompletedDownload(completedItem);
           setGlobalNotification(`Downloaded: "${meta.baseTitle}" — Ready offline!`, 5000);
-          pendingTaskMetaMap.delete(id);
+          deletePendingTaskMeta(id);
         }
         updateActiveTask(id, {
           progress: 100,
@@ -1082,7 +1164,7 @@ export async function startGlobalDownload(params: StartDownloadParams): Promise<
     return '';
   }
 
-  // Prevent duplicate active download for exact same title/episode
+  // Prevent duplicate active or already-completed offline download for exact same title/episode
   const isSeriesEp = Boolean(seasonNumber !== undefined || episodeNumber !== undefined);
   const existingActive = storeState.activeDownloads.find((d) => {
     if (d.status === 'error') return false;
@@ -1097,6 +1179,26 @@ export async function startGlobalDownload(params: StartDownloadParams): Promise<
   if (existingActive) {
     setGlobalNotification(`Already downloading "${existingActive.title}" (${existingActive.progress}%)`);
     return existingActive.id;
+  }
+
+  const existingCompleted = storeState.downloads.find((d) => {
+    if (movieId && d.movieId === movieId) {
+      if (isSeriesEp) {
+        return d.seasonNumber === seasonNumber && d.episodeNumber === episodeNumber;
+      }
+      return true;
+    }
+    return !isSeriesEp && d.videoUrl === cleanUrl;
+  });
+  if (existingCompleted) {
+    const filePresent = await hasOfflineVideo(
+      existingCompleted.offlineKey || existingCompleted.id,
+      existingCompleted.localUri
+    ).catch(() => false);
+    if (filePresent) {
+      setGlobalNotification(`"${existingCompleted.title}" is already saved for offline playback.`);
+      return existingCompleted.id;
+    }
   }
 
   // Remove any stale errored active task for this same item before starting fresh
@@ -1114,10 +1216,13 @@ export async function startGlobalDownload(params: StartDownloadParams): Promise<
 
   const downloadId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const isNative = Capacitor.isNativePlatform();
+  const bridge = isNative ? (window as any).AndroidPlayerBridge : null;
+  const canUseNativeDownloader = Boolean(
+    isNative && bridge && typeof bridge.startOfflineVideoDownload === 'function'
+  );
 
   if (isNative) {
     try {
-      const bridge = (window as any).AndroidPlayerBridge;
       if (typeof bridge?.hasNotificationPermission === 'function' && !bridge.hasNotificationPermission()) {
         bridge.requestNotificationPermission?.();
       }
@@ -1148,7 +1253,7 @@ export async function startGlobalDownload(params: StartDownloadParams): Promise<
     seasonNumber,
     episodeNumber,
     seasonEpisodeLabel,
-    isNative,
+    isNative: canUseNativeDownloader || isNative,
   };
 
   upsertActiveTask(initialTask);
@@ -1165,6 +1270,7 @@ export async function startGlobalDownload(params: StartDownloadParams): Promise<
     baseTitle: displayTitle,
     posterUrl,
     quality,
+    qualityTier,
     videoUrl: cleanUrl,
     releaseYear,
     originalCategory,
@@ -1175,10 +1281,25 @@ export async function startGlobalDownload(params: StartDownloadParams): Promise<
     fallbackFetchUrl: resolved.fallbackUrl,
     estimatedTotalBytes: estTotal,
   };
-  pendingTaskMetaMap.set(downloadId, meta);
+  savePendingTaskMeta(downloadId, meta);
   updateActiveTask(downloadId, { totalBytes: estTotal });
 
-  // Always use the robust in-app chunked stream downloader for both Web and Android App for 100% reliability matching Chrome
+  // Prefer Native Android Downloader on APK (supports WakeLock, WifiLock, .mp4.part resume, & background screen-off);
+  // automatically falls back to WebView chunked downloader if native fails.
+  if (canUseNativeDownloader) {
+    try {
+      bridge.startOfflineVideoDownload(
+        downloadId,
+        displayTitle,
+        resolved.primaryUrl,
+        resolved.fallbackUrl || resolved.primaryUrl
+      );
+      ensureNativeDownloadPolling();
+      return downloadId;
+    } catch (nativeErr) {
+      console.warn('[NativeDownload] Failed to start native task, using in-app runner:', nativeErr);
+    }
+  }
 
   webRunners.set(downloadId, {
     pendingParts: [],
@@ -1223,7 +1344,7 @@ export function cancelActiveDownloadTask(id: string): void {
       (window as any).AndroidPlayerBridge?.cancelOfflineVideoDownload?.(id);
     } catch {}
   }
-  pendingTaskMetaMap.delete(id);
+  deletePendingTaskMeta(id);
   nativeFallbackTriggered.delete(id);
   removeActiveTask(id);
   pumpWebDownloadQueue();
@@ -1261,41 +1382,111 @@ export function resumeActiveDownloadTask(id: string): void {
     enqueueWebDownload(id);
     return;
   }
-  if (Capacitor.isNativePlatform()) {
-    try {
-      (window as any).AndroidPlayerBridge?.resumeOfflineVideoDownload?.(id);
-      ensureNativeDownloadPolling();
-    } catch {}
-    updateActiveTask(id, { status: 'downloading', errorMessage: undefined, speed: 'Resuming...', eta: 'Calculating...' });
-    return;
-  }
-  // If retry from error without runner, re-create runner from existing active task cleanly
+
   const task = storeState.activeDownloads.find((d) => d.id === id);
   const meta = pendingTaskMetaMap.get(id);
+
+  // If task ran natively in Java bridge, resume existing task or re-start from saved .mp4.part file
+  if (Capacitor.isNativePlatform() && task?.isNative !== false) {
+    const bridge = (window as any).AndroidPlayerBridge;
+    if (bridge) {
+      let inNativeMap = false;
+      try {
+        const raw = bridge.getOfflineDownloadsStatus?.();
+        const nativeList: any[] = raw ? JSON.parse(raw) : [];
+        inNativeMap = Array.isArray(nativeList) && nativeList.some((t) => String(t?.id || '') === id);
+      } catch {}
+
+      if (inNativeMap && typeof bridge.resumeOfflineVideoDownload === 'function') {
+        try {
+          bridge.resumeOfflineVideoDownload(id);
+          ensureNativeDownloadPolling();
+          updateActiveTask(id, {
+            status: 'downloading',
+            errorMessage: undefined,
+            speed: 'Resuming...',
+            eta: 'Calculating...',
+          });
+          return;
+        } catch {}
+      }
+
+      if (meta && typeof bridge.startOfflineVideoDownload === 'function') {
+        updateActiveTask(id, {
+          status: 'downloading',
+          errorMessage: undefined,
+          speed: 'Reconnecting...',
+          eta: 'Starting...',
+        });
+        void resolveDownloadUrls(
+          meta.videoUrl,
+          Math.max(100, Math.round((meta.estimatedTotalBytes || 0) / (1024 * 1024))),
+          meta.qualityTier
+        ).then((fresh) => {
+          const nextMeta: PendingTaskMeta = {
+            ...meta,
+            primaryFetchUrl: fresh.primaryUrl || meta.primaryFetchUrl,
+            fallbackFetchUrl: fresh.fallbackUrl || meta.fallbackFetchUrl,
+          };
+          savePendingTaskMeta(id, nextMeta);
+          bridge.startOfflineVideoDownload(
+            id,
+            nextMeta.baseTitle,
+            nextMeta.primaryFetchUrl,
+            nextMeta.fallbackFetchUrl || nextMeta.primaryFetchUrl
+          );
+          ensureNativeDownloadPolling();
+        });
+        return;
+      }
+    }
+  }
+
+  // Resume or retry persisted WebView/browser chunked download cleanly from saved IndexedDB chunks
   if (task && meta) {
-    clearOfflineVideoChunks(id).catch(() => {});
-    webRunners.set(id, {
-      pendingParts: [],
-      pendingBytes: 0,
-      chunkIndex: 0,
-      receivedBytes: 0,
-      totalBytes: meta.estimatedTotalBytes,
-      mimeType: 'video/mp4',
-      supportsRange: null,
-      usingFallback: false,
-      paused: false,
-      cancelled: false,
-      controller: null,
-    });
     updateActiveTask(id, {
       status: 'downloading',
-      progress: 0,
-      receivedBytes: 0,
       errorMessage: undefined,
-      speed: 'Retrying...',
-      eta: 'Starting...',
+      speed: 'Resuming...',
+      eta: 'Calculating...',
     });
-    enqueueWebDownload(id);
+    void (async () => {
+      const fresh = await resolveDownloadUrls(
+        meta.videoUrl,
+        Math.max(100, Math.round((meta.estimatedTotalBytes || 0) / (1024 * 1024))),
+        meta.qualityTier
+      ).catch(() => null);
+      const nextMeta: PendingTaskMeta = fresh
+        ? {
+            ...meta,
+            primaryFetchUrl: fresh.primaryUrl || meta.primaryFetchUrl,
+            fallbackFetchUrl: fresh.fallbackUrl || meta.fallbackFetchUrl,
+          }
+        : meta;
+      savePendingTaskMeta(id, nextMeta);
+
+      const savedProgress = task.status === 'error'
+        ? { chunkCount: 0, receivedBytes: 0 }
+        : await getOfflineVideoChunkProgress(id);
+      if (task.status === 'error') {
+        await clearOfflineVideoChunks(id);
+      }
+
+      webRunners.set(id, {
+        pendingParts: [],
+        pendingBytes: 0,
+        chunkIndex: savedProgress.chunkCount,
+        receivedBytes: savedProgress.receivedBytes,
+        totalBytes: nextMeta.estimatedTotalBytes,
+        mimeType: 'video/mp4',
+        supportsRange: null,
+        usingFallback: false,
+        paused: false,
+        cancelled: false,
+        controller: null,
+      });
+      enqueueWebDownload(id);
+    })();
   }
 }
 
@@ -1305,6 +1496,10 @@ export function useDownloads() {
   useEffect(() => {
     const onUpdate = () => setTick((t) => t + 1);
     listeners.add(onUpdate);
+    if (Capacitor.isNativePlatform() && storeState.activeDownloads.length > 0) {
+      syncNativeDownloadTasksFromBridge();
+      ensureNativeDownloadPolling();
+    }
     return () => {
       listeners.delete(onUpdate);
     };

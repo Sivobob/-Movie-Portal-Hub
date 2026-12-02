@@ -183,6 +183,8 @@ public class MainActivity extends BridgeActivity {
     private volatile String cachedNativeUpdatePayloadJson = "";
     private volatile String lastPromptedNativeVersion = "";
     private static final String[] LIVE_WEB_CANDIDATES = new String[] {
+        "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app",
+        "https://ais-dev-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app",
         "https://ais-pre-v5uj5rxvcqhxjfo7x5ccyr-835315626292.asia-northeast1.run.app",
         "https://ais-pre-m2icplc2htvi42fgasxogg-755452514312.asia-northeast1.run.app",
         "https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app",
@@ -2204,7 +2206,7 @@ public class MainActivity extends BridgeActivity {
             public void onPlayerError(PlaybackException error) {
                 final long resumePosMs = exoPlayer != null ? Math.max(0L, exoPlayer.getCurrentPosition()) : 0L;
                 final boolean transientErr = isTransientIoPlaybackException(error);
-                final int maxRetriesForPos = resumePosMs > 10000L ? 4 : 1;
+                final int maxRetriesForPos = resumePosMs > 10000L ? 4 : 3;
                 if (exoActive && exoPlayer != null && currentExoMediaUrl != null && !currentExoMediaUrl.isEmpty()
                     && transientErr
                     && exoAutoReconnectAttempts < maxRetriesForPos) {
@@ -2238,7 +2240,8 @@ public class MainActivity extends BridgeActivity {
                             refreshExoStateSnapshot();
                         }
                     };
-                    mainHandler.postDelayed(pendingExoReconnectRunnable, 900L * exoAutoReconnectAttempts);
+                    long backoffMs = Math.min(4000L, 700L * (1L << Math.max(0, exoAutoReconnectAttempts - 1)));
+                    mainHandler.postDelayed(pendingExoReconnectRunnable, backoffMs);
                     return;
                 }
                 Throwable root = error;
@@ -3361,6 +3364,14 @@ public class MainActivity extends BridgeActivity {
                             task.partFile.delete();
                             existingOffset = 0L;
                         }
+                        try {
+                            long usableBytes = resolveOfflineMoviesDir().getUsableSpace();
+                            if (usableBytes > 0L && usableBytes < 30L * 1024L * 1024L) {
+                                throw new IOException("Insufficient storage space available on device");
+                            }
+                        } catch (IOException spaceErr) {
+                            throw spaceErr;
+                        } catch (Exception ignored) {}
 
                         int staleRetryCount = 0;
                         long speedStartMs = System.currentTimeMillis();
@@ -3396,7 +3407,7 @@ public class MainActivity extends BridgeActivity {
                                         if (saved != null && !saved.trim().isEmpty()) {
                                             base = saved.trim();
                                         } else {
-                                            base = "https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app";
+                                            base = "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app";
                                         }
                                     }
                                     if (base.endsWith("/")) {

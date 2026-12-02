@@ -5,10 +5,14 @@ export interface WatchHistoryItem {
   movieId: string;
   title: string;
   posterUrl: string;
+  backdropUrl?: string;
   streamingUrl: string;
   progress: number; // 0 to 100 percentage
   duration?: number;
   currentTime?: number;
+  seasonIndex?: number;
+  episodeIndex?: number;
+  episodeTitle?: string;
   displayCategory?: string;
   updatedAt?: any;
   movieData?: any;
@@ -29,15 +33,25 @@ import {
   guardedFirestoreWrite,
 } from './firestoreQuotaService';
 
-export async function saveWatchProgress(userId: string, movie: any, currentTime: number, duration: number) {
+export async function saveWatchProgress(
+  userId: string,
+  movie: any,
+  currentTime: number,
+  duration: number,
+  seasonIndex?: number,
+  episodeIndex?: number
+) {
   if (!userId || !movie) return;
   const movieId = movie.id || movie.imdbId || 'unknown';
   const progress = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
-  
-  const payload = {
+  const resolvedSeasonIdx = typeof seasonIndex === 'number' ? seasonIndex : (typeof movie.seasonIndex === 'number' ? movie.seasonIndex : undefined);
+  const resolvedEpisodeIdx = typeof episodeIndex === 'number' ? episodeIndex : (typeof movie.episodeIndex === 'number' ? movie.episodeIndex : undefined);
+
+  const payload: Record<string, any> = {
     movieId,
     title: movie.title || 'Untitled',
     posterUrl: movie.posterUrl || movie.backdropUrl || '',
+    backdropUrl: movie.backdropUrl || movie.posterUrl || '',
     streamingUrl: movie.streamingUrl || movie.seasons?.[0]?.episodes?.[0]?.streamUrl || '',
     progress,
     currentTime,
@@ -46,6 +60,8 @@ export async function saveWatchProgress(userId: string, movie: any, currentTime:
     updatedAt: serverTimestamp(),
     movieData: movie,
   };
+  if (typeof resolvedSeasonIdx === 'number') payload.seasonIndex = resolvedSeasonIdx;
+  if (typeof resolvedEpisodeIdx === 'number') payload.episodeIndex = resolvedEpisodeIdx;
 
   if (isFirestoreWriteAllowed()) {
     const ref = doc(db, 'users', userId, 'watch_history', movieId);
@@ -57,33 +73,46 @@ export async function saveWatchProgress(userId: string, movie: any, currentTime:
     const localKey = `movie_portal_history_${userId}`;
     const existing = JSON.parse(localStorage.getItem(localKey) || '[]');
     const filtered = existing.filter((item: any) => item.movieId !== movieId);
-    filtered.unshift(payload);
+    filtered.unshift({ ...payload, updatedAt: Date.now() });
     localStorage.setItem(localKey, JSON.stringify(filtered.slice(0, 20)));
+    window.dispatchEvent(new CustomEvent('mp_watch_history_updated'));
   } catch (e) {}
 }
 
 export async function fetchWatchHistory(userId: string): Promise<WatchHistoryItem[]> {
   if (!userId) return [];
+  let remoteItems: WatchHistoryItem[] = [];
   if (isFirestoreWriteAllowed()) {
     try {
       const ref = collection(db, 'users', userId, 'watch_history');
       const q = query(ref, orderBy('updatedAt', 'desc'));
       const snap = await getDocs(q);
       if (!snap.empty) {
-        return snap.docs.map((d) => d.data() as WatchHistoryItem);
+        remoteItems = snap.docs.map((d) => d.data() as WatchHistoryItem);
       }
     } catch (e) {
       checkAndHandleQuotaError(e);
     }
   }
 
-  // Fallback to local storage
+  let localItems: WatchHistoryItem[] = [];
   try {
     const localKey = `movie_portal_history_${userId}`;
-    return JSON.parse(localStorage.getItem(localKey) || '[]');
-  } catch (e) {
-    return [];
+    const parsed = JSON.parse(localStorage.getItem(localKey) || '[]');
+    if (Array.isArray(parsed)) localItems = parsed;
+  } catch (e) {}
+
+  if (remoteItems.length === 0) return localItems;
+  if (localItems.length === 0) return remoteItems;
+
+  const merged = new Map<string, WatchHistoryItem>();
+  for (const item of localItems) {
+    if (item?.movieId) merged.set(item.movieId, item);
   }
+  for (const item of remoteItems) {
+    if (item?.movieId) merged.set(item.movieId, item);
+  }
+  return Array.from(merged.values());
 }
 
 export async function removeWatchHistoryItem(userId: string, movieId: string) {
@@ -98,6 +127,7 @@ export async function removeWatchHistoryItem(userId: string, movieId: string) {
     const existing = JSON.parse(localStorage.getItem(localKey) || '[]');
     const filtered = existing.filter((item: any) => item.movieId !== movieId);
     localStorage.setItem(localKey, JSON.stringify(filtered));
+    window.dispatchEvent(new CustomEvent('mp_watch_history_updated'));
   } catch (e) {}
 }
 
@@ -125,6 +155,7 @@ export async function addToMyList(userId: string, movie: any) {
       existing.unshift(payload);
       localStorage.setItem(localKey, JSON.stringify(existing));
     }
+    window.dispatchEvent(new CustomEvent('mp_mylist_updated'));
   } catch (e) {}
 }
 
@@ -140,6 +171,7 @@ export async function removeFromMyList(userId: string, movieId: string) {
     const existing = JSON.parse(localStorage.getItem(localKey) || '[]');
     const filtered = existing.filter((item: any) => item.movieId !== movieId);
     localStorage.setItem(localKey, JSON.stringify(filtered));
+    window.dispatchEvent(new CustomEvent('mp_mylist_updated'));
   } catch (e) {}
 }
 

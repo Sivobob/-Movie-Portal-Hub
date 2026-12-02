@@ -30,6 +30,7 @@ import {
 import { buildQualitySizeEstimates, VideoQualityTier } from '../utils/videoQuality.ts';
 import {
   AutoMatchedMovieDraft,
+  looksGenericTelegramName,
   parseTelegramMovieMeta,
   resolveBestImdbMatch,
 } from './movieAutoMatcher.ts';
@@ -42,6 +43,8 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
+import { FieldValue } from 'firebase-admin/firestore';
+import { adminDb } from './firebaseAdmin.ts';
 import { db } from '../firebase.ts';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { getDisplayCategory } from '../utils/categoryMapping.ts';
@@ -122,7 +125,7 @@ async function fetchExpectedSeasonEpisodeCounts(imdbId?: string | null): Promise
 function clampReleaseYear(val: any): number {
   const currentYear = new Date().getFullYear();
   const parsed = Number(val);
-  if (!Number.isFinite(parsed) || parsed < 1900) return currentYear;
+  if (!Number.isFinite(parsed) || parsed < 1900) return 0;
   return Math.min(Math.floor(parsed), currentYear);
 }
 
@@ -465,13 +468,33 @@ router.post('/remove-channel', (req: Request, res: Response) => {
 });
 
 const processedUpdateIds = new Set<number>();
-const processedMsgKeys = new Set<string>();
+const processedMsgTimestamps = new Map<string, number>();
+let botGetUpdatesBlockedUntilMs = 0;
+
+async function fetchBotUpdatesSafe(botToken: string, url: string): Promise<any> {
+  if (!botToken || Date.now() < botGetUpdatesBlockedUntilMs) {
+    return { ok: false, result: [] };
+  }
+  try {
+    const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const json: any = await resp.json().catch(() => ({}));
+    if (resp.status === 409 || Number(json?.error_code) === 409) {
+      botGetUpdatesBlockedUntilMs = Date.now() + 10 * 60_000;
+      return { ok: false, error_code: 409, result: [] };
+    }
+    return json || { result: [] };
+  } catch {
+    return { ok: false, result: [] };
+  }
+}
 
 router.post('/webhook', async (req: Request, res: Response) => {
+  const update = req.body;
+  if (!update || typeof update !== 'object') {
+    return res.status(400).json({ ok: false, error: 'Invalid webhook payload' });
+  }
   res.status(200).json({ ok: true });
   try {
-    const update = req.body;
-    if (!update) return;
     const updateId = Number(update.update_id || 0);
     if (updateId > 0) {
       if (processedUpdateIds.has(updateId)) return;
@@ -483,20 +506,30 @@ router.post('/webhook', async (req: Request, res: Response) => {
     }
 
     const post = update.channel_post || update.edited_channel_post || update.message;
-    if (!post) return;
+    if (!post || typeof post !== 'object') return;
     const chatId = String(post.chat?.id || post.chat_id || '').replace(/^-100/, '').trim();
     const msgId = Number(post.message_id || post.id || 0);
-    if (!chatId || !msgId) return;
+    if (!chatId || !Number.isFinite(msgId) || msgId <= 0) return;
 
+    const isEdited = Boolean(update.edited_channel_post);
     const msgKey = `${chatId}:${msgId}`;
-    if (processedMsgKeys.has(msgKey) && !update.edited_channel_post) return;
-    processedMsgKeys.add(msgKey);
+    const prevHandledAt = processedMsgTimestamps.get(msgKey) || 0;
+    const nowMs = Date.now();
+    if (!isEdited && prevHandledAt > 0 && nowMs - prevHandledAt < 60_000) {
+      return;
+    }
+    processedMsgTimestamps.set(msgKey, nowMs);
+    if (processedMsgTimestamps.size > 2000) {
+      const oldestKey = processedMsgTimestamps.keys().next().value;
+      if (oldestKey !== undefined) processedMsgTimestamps.delete(oldestKey);
+    }
 
-    console.log(`[TelegramWebhook] Received push for channel=${chatId} msgId=${msgId} updateId=${updateId}`);
+    botGetUpdatesBlockedUntilMs = Math.max(botGetUpdatesBlockedUntilMs, nowMs + 10 * 60_000);
+    console.log(
+      `[TelegramWebhook] Queued ${isEdited ? 'edit' : 'post'} channel=${chatId} msgId=${msgId} updateId=${updateId}`
+    );
     queuePriorityChannelMsgId(chatId, msgId);
-    runServerAutoSyncPass(`webhook_push_${chatId}_${msgId}`).catch((err) => {
-      console.warn('[TelegramWebhook] AutoSync pass failed:', err);
-    });
+    scheduleServerAutoSync(`webhook_push_${chatId}_${msgId}`, 150);
   } catch (err) {
     console.warn('[TelegramWebhook] Error handling webhook payload:', err);
   }
@@ -533,6 +566,9 @@ router.post('/register-webhook', requireAdmin, async (req: AuthRequest, res: Res
 
     const resp = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook?url=${encodeURIComponent(targetUrl)}`);
     const json = await resp.json();
+    if (json?.ok) {
+      botGetUpdatesBlockedUntilMs = Date.now() + 10 * 60_000;
+    }
     console.log(`[TelegramWebhook] Registered webhook URL: ${targetUrl}`, json);
     return res.json({ ok: true, targetUrl, result: json });
   } catch (err: any) {
@@ -599,8 +635,10 @@ router.post('/connect-channel', async (req: Request, res: Response) => {
           try {
             const { botToken } = getTelegramCredentials();
             if (botToken) {
-              const updResp = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?limit=100`);
-              const updJson: any = await updResp.json();
+              const updJson: any = await fetchBotUpdatesSafe(
+                botToken,
+                `https://api.telegram.org/bot${botToken}/getUpdates?limit=100`
+              );
               const updates: any[] = Array.isArray(updJson?.result) ? updJson.result : [];
               const candidateChatIds: string[] = [];
               for (let i = updates.length - 1; i >= 0; i--) {
@@ -3814,8 +3852,10 @@ async function discoverChannelLatestMsgId(
     const { botToken } = getTelegramCredentials();
     if (botToken && /^\d+$/.test(cleanChannelId)) {
       const targetChatId = `-100${cleanChannelId}`;
-      const updResp = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?limit=100`);
-      const updJson: any = await updResp.json();
+      const updJson: any = await fetchBotUpdatesSafe(
+        botToken,
+        `https://api.telegram.org/bot${botToken}/getUpdates?limit=100`
+      );
       for (const u of updJson?.result || []) {
         const src = u?.channel_post || u?.edited_channel_post || u?.message;
         if (src && String(src?.chat?.id || '') === targetChatId) {
@@ -3980,8 +4020,10 @@ async function resolveChannelPeerFromLinkOrId(
       try {
         const { botToken } = getTelegramCredentials();
         if (botToken) {
-          const updResp = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?limit=100`);
-          const updJson: any = await updResp.json();
+          const updJson: any = await fetchBotUpdatesSafe(
+            botToken,
+            `https://api.telegram.org/bot${botToken}/getUpdates?limit=100`
+          );
           const updates: any[] = Array.isArray(updJson?.result) ? updJson.result : [];
           const recentChatIds: string[] = [];
           for (let i = updates.length - 1; i >= 0; i--) {
@@ -4782,24 +4824,23 @@ function consumePriorityChannelMsgIds(channelId: string): number[] {
   return list;
 }
 
+function writeFileAtomicSync(targetPath: string, content: string) {
+  const dir = path.dirname(targetPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmpPath, content, 'utf-8');
+  fs.renameSync(tmpPath, targetPath);
+}
+
 function writeSeedCatalogToDisk(items: any[]) {
   const payload = JSON.stringify(items);
   try {
-    fs.writeFileSync(SEED_CATALOG_PATH, payload);
+    writeFileAtomicSync(SEED_CATALOG_PATH, payload);
   } catch {}
   try {
-    const distDir = path.dirname(DIST_SEED_CATALOG_PATH);
-    if (!fs.existsSync(distDir)) {
-      fs.mkdirSync(distDir, { recursive: true });
-    }
-    fs.writeFileSync(DIST_SEED_CATALOG_PATH, payload);
-  } catch {}
-  try {
-    const tsPath = path.resolve(process.cwd(), 'src/services/seedCatalog.ts');
-    fs.writeFileSync(
-      tsPath,
-      `import type { MovieData } from './movieStorage';\n\nexport const BUNDLED_SEED_CATALOG: MovieData[] = ${payload};\n`
-    );
+    writeFileAtomicSync(DIST_SEED_CATALOG_PATH, payload);
   } catch {}
 }
 
@@ -4946,17 +4987,12 @@ router.get('/audit-catalog-audio', async (req: Request, res: Response) => {
       } catch {}
 
       try {
-        const fsSnap = await Promise.race([
-          getDocsFromServer(collection(db, 'movies')),
-          new Promise<null>((r) => setTimeout(() => r(null), 10000)),
-        ]);
-        if (fsSnap) {
-          fsSnap.docs.forEach((d) => {
-            const data = d.data() as any;
-            const prev = byId.get(d.id) || {};
-            byId.set(d.id, { ...prev, ...data, id: d.id });
-          });
-        }
+        const docs = await readServerCollectionDocs('movies', 10000);
+        docs.forEach((d) => {
+          const data = d.data as any;
+          const prev = byId.get(d.id) || {};
+          byId.set(d.id, { ...prev, ...data, id: d.id });
+        });
       } catch {}
 
       const allMovies = Array.from(byId.values());
@@ -5174,7 +5210,7 @@ let cachedSyncConfig: {
 } | null = null;
 
 function scheduleServerAutoSync(reason: string, delayMs = 1200) {
-  if (serverAutoSyncRunning) {
+  if (serverAutoSyncRunning || bulkSyncJob.status === 'running') {
     pendingResyncReason = reason;
     return;
   }
@@ -5194,14 +5230,15 @@ async function getServerAutoSyncConfig(forceRefresh = false) {
   const prevCachedLastSynced = cachedSyncConfig?.lastSyncedMsgId || 0;
   try {
     const ref = doc(db, 'app_config', 'telegram_auto_sync');
-    const snap = await getDocFromServer(ref);
-    const d = snap.exists() ? (snap.data() as any) : {};
+    const serverDoc = await readServerDocData('app_config', 'telegram_auto_sync', 6000);
+    const exists = Boolean(serverDoc);
+    const d: any = serverDoc || {};
     const rawUrl = String(d?.channelUrl || '').trim();
     const rawVer = Number(d?.configVersion) || 1;
     const isOldDefaultChannel =
       rawUrl.includes('QSL_3k54YfBjMjE1') || rawUrl.includes('s2Qki5-sfnVjZTI1');
 
-    if (!snap.exists() || rawVer < AUTO_SYNC_CONFIG_VERSION || isOldDefaultChannel || !rawUrl) {
+    if (!exists || rawVer < AUTO_SYNC_CONFIG_VERSION || isOldDefaultChannel || !rawUrl) {
       const preservedLastSynced = Math.max(
         prevCachedLastSynced,
         isOldDefaultChannel ? 0 : Number(d?.lastSyncedMsgId) || 0,
@@ -5481,8 +5518,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
         const updUrl = lastBotUpdateId > 0
           ? `https://api.telegram.org/bot${botToken}/getUpdates?offset=${lastBotUpdateId + 1}&limit=50&allowed_updates=%5B%22channel_post%22,%22edited_channel_post%22,%22message%22%5D`
           : `https://api.telegram.org/bot${botToken}/getUpdates?limit=50&allowed_updates=%5B%22channel_post%22,%22edited_channel_post%22,%22message%22%5D`;
-        const updResp = await fetch(updUrl);
-        const updJson: any = await updResp.json();
+        const updJson: any = await fetchBotUpdatesSafe(botToken, updUrl);
         for (const u of updJson?.result || []) {
           if (u?.update_id && Number(u.update_id) > lastBotUpdateId) {
             lastBotUpdateId = Number(u.update_id);
@@ -5662,8 +5698,8 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
     } catch {}
 
     try {
-      const existingSnap = await getDocsFromServer(collection(db, 'movies'));
-      existingSnap.docs.forEach((d) => registerExistingDoc(d.id, d.data()));
+      const docs = await readServerCollectionDocs('movies', 10000);
+      docs.forEach((d) => registerExistingDoc(d.id, d.data));
     } catch {}
 
     interface BgRawCandidate {
@@ -5922,7 +5958,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
         isSeriesItem
       );
 
-      if (cfg.autoPublishVerified) {
+      if (cfg.autoPublishVerified && draft.title && !looksGenericTelegramName(draft.title)) {
         const nowMs = Date.now();
         const itemDateMs = realMsgDateMs > 0 ? realMsgDateMs : nowMs;
         const fallbackSvg = buildFallbackPosterDataUri(draft.title || mergedParsed.cleanTitle, candYear);
@@ -6473,7 +6509,78 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
           action: 'auto_publish',
         },
         { merge: true }
-      ).catch(() => {});
+      ).catch((e) => console.warn('[ServerAutoSync] catalog_sync write warning:', e?.message || e));
+
+      // Mirror latest release feed so open APKs (onSnapshot) and native background workers sync immediately
+      const latestPublished = pushedMoviesForSse[pushedMoviesForSse.length - 1];
+      if (latestPublished && latestPublished.id && latestPublished.published !== false) {
+        const releaseNowMs = Date.now();
+        const isSeriesLatest =
+          String(latestPublished.originalCategory || '').toLowerCase().includes('series') ||
+          (Array.isArray(latestPublished.seasons) && latestPublished.seasons.length > 0);
+        const releaseYearStr = latestPublished.releaseYear ? String(latestPublished.releaseYear) : '';
+        const yearPart = releaseYearStr && releaseYearStr !== '0' ? ` (${releaseYearStr})` : '';
+        const broadcastItem = {
+          id: `tg_rel_${cleanChannelId}_${latestPublished.telegramMsgId || releaseNowMs}`,
+          title: latestPublished.title || '',
+          releaseYear: latestPublished.releaseYear || 0,
+          category: latestPublished.originalCategory || (isSeriesLatest ? 'Web Series' : 'Bollywood Movie'),
+          isSeries: isSeriesLatest,
+          language: latestPublished.language || 'Hindi',
+          genre: latestPublished.genre || (isSeriesLatest ? 'Drama' : 'Action'),
+          qualityBadge: latestPublished.qualityBadge || 'HD',
+          runtime: latestPublished.runtime || '',
+          posterUrl: latestPublished.posterUrl || '',
+          backdropUrl: latestPublished.backdropUrl || latestPublished.posterUrl || '',
+          imageUrl: latestPublished.backdropUrl || latestPublished.posterUrl || '',
+          message: isSeriesLatest ? 'NEW EPISODE • GO STREAM or DOWNLOAD NOW' : 'GO STREAM or DOWNLOAD NOW',
+          notificationTitle: `🎬 New ${isSeriesLatest ? 'Episode' : 'Release'}: ${latestPublished.title || 'Movie Hub'}${yearPart}`,
+          notificationBody: `${latestPublished.qualityBadge || 'HD'} • ${latestPublished.language || 'Hindi'} • Tap to stream now`,
+          movieId: latestPublished.id,
+          createdAt: { seconds: Math.floor(releaseNowMs / 1000) },
+          createdAtMs: releaseNowMs,
+        };
+        try {
+          const prevMirror = await readServerDocData('admins', 'latest_release_notification', 4000);
+          let prevItems: any[] = [];
+          try {
+            const parsed = JSON.parse(String(prevMirror?.itemsJson || '[]'));
+            if (Array.isArray(parsed)) prevItems = parsed;
+          } catch {}
+          const cutoff = releaseNowMs - 48 * 60 * 60 * 1000;
+          const mergedFeed = [
+            broadcastItem,
+            ...prevItems.filter((it: any) => it && it.id !== broadcastItem.id && Number(it.createdAtMs || 0) >= cutoff),
+          ].slice(0, 8);
+          await setDocWithQuotaGuard(
+            doc(db, 'admins', 'latest_release_notification'),
+            {
+              latestId: broadcastItem.id,
+              movieId: broadcastItem.movieId,
+              title: broadcastItem.title,
+              releaseYear: releaseYearStr,
+              category: broadcastItem.category,
+              isSeries: broadcastItem.isSeries,
+              language: broadcastItem.language,
+              genre: broadcastItem.genre,
+              qualityBadge: broadcastItem.qualityBadge,
+              runtime: broadcastItem.runtime,
+              posterUrl: broadcastItem.posterUrl,
+              backdropUrl: broadcastItem.backdropUrl,
+              imageUrl: broadcastItem.imageUrl,
+              message: broadcastItem.message,
+              notificationTitle: broadcastItem.notificationTitle,
+              notificationBody: broadcastItem.notificationBody,
+              createdAtMs: releaseNowMs,
+              itemsJson: JSON.stringify(mergedFeed),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } catch (mirrorErr: any) {
+          console.warn('[ServerAutoSync] Release mirror write warning:', mirrorErr?.message || mirrorErr);
+        }
+      }
     }
 
     if (highestMsgId > cfg.lastSyncedMsgId || highestMsgId > (localChannelCheckpoint[cleanChannelId] || 0) || reconciledStaleBaseline) {
@@ -6518,6 +6625,105 @@ function isFirestoreQuotaError(err: any): boolean {
   return isFirestoreQuotaErrorLike(err);
 }
 
+const CLIENT_SERVER_TS_SAMPLE = serverTimestamp();
+
+function toAdminFirestoreValue(val: any): any {
+  if (val === undefined) return undefined;
+  if (val === null || typeof val !== 'object') return val;
+  if (
+    val.constructor === CLIENT_SERVER_TS_SAMPLE.constructor ||
+    String((val as any)._methodName || '') === 'serverTimestamp'
+  ) {
+    return FieldValue.serverTimestamp();
+  }
+  if (val instanceof Date) return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => {
+      const converted = toAdminFirestoreValue(item);
+      return converted === undefined ? null : converted;
+    });
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(val)) {
+    const converted = toAdminFirestoreValue(v);
+    if (converted !== undefined) {
+      out[k] = converted;
+    }
+  }
+  return out;
+}
+
+function isMissingAdminCredsError(err: any): boolean {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    msg.includes('could not load the default credentials') ||
+    msg.includes('unable to detect a project id') ||
+    msg.includes('metadata server') ||
+    msg.includes('enotfound metadata')
+  );
+}
+
+async function readServerDocData(
+  colName: string,
+  docId: string,
+  timeoutMs = 6000
+): Promise<Record<string, any> | null> {
+  try {
+    const snap = await Promise.race([
+      adminDb.collection(colName).doc(docId).get(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Object.assign(new Error('Firestore read timed out'), { code: 'deadline-exceeded' })), timeoutMs)
+      ),
+    ]);
+    return snap.exists ? ((snap.data() as Record<string, any>) || {}) : null;
+  } catch (adminErr: any) {
+    if (!isMissingAdminCredsError(adminErr)) {
+      console.warn(`[ServerFirestore] adminDb read ${colName}/${docId} note:`, adminErr?.message || adminErr);
+    }
+    try {
+      const snap = await Promise.race([
+        getDocFromServer(doc(db, colName, docId)),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(Object.assign(new Error('Firestore read timed out'), { code: 'deadline-exceeded' })), timeoutMs)
+        ),
+      ]);
+      return snap.exists() ? ((snap.data() as Record<string, any>) || {}) : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+async function readServerCollectionDocs(
+  colName: string,
+  timeoutMs = 10000
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  try {
+    const snap = await Promise.race([
+      adminDb.collection(colName).get(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Object.assign(new Error('Firestore read timed out'), { code: 'deadline-exceeded' })), timeoutMs)
+      ),
+    ]);
+    return snap.docs.map((d) => ({ id: d.id, data: (d.data() as Record<string, any>) || {} }));
+  } catch (adminErr: any) {
+    if (!isMissingAdminCredsError(adminErr)) {
+      console.warn(`[ServerFirestore] adminDb collection ${colName} note:`, adminErr?.message || adminErr);
+    }
+    try {
+      const snap = await Promise.race([
+        getDocsFromServer(collection(db, colName)),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(Object.assign(new Error('Firestore read timed out'), { code: 'deadline-exceeded' })), timeoutMs)
+        ),
+      ]);
+      return snap.docs.map((d) => ({ id: d.id, data: (d.data() as Record<string, any>) || {} }));
+    } catch {
+      return [];
+    }
+  }
+}
+
 async function setDocWithQuotaGuard(
   ref: any,
   data: any,
@@ -6530,10 +6736,30 @@ async function setDocWithQuotaGuard(
       { code: 'resource-exhausted' }
     );
   }
+  const docPath = typeof ref?.path === 'string' ? ref.path : '';
   let timer: ReturnType<typeof setTimeout> | null = null;
+  const runWrite = async () => {
+    if (docPath) {
+      try {
+        const adminData = toAdminFirestoreValue(data);
+        await (options?.merge
+          ? adminDb.doc(docPath).set(adminData, { merge: true })
+          : adminDb.doc(docPath).set(adminData));
+        return;
+      } catch (adminErr: any) {
+        if (isFirestoreQuotaError(adminErr)) throw adminErr;
+        if (!isMissingAdminCredsError(adminErr)) {
+          console.warn(`[ServerFirestore] adminDb.set(${docPath}) failed:`, adminErr?.message || adminErr);
+          throw adminErr;
+        }
+      }
+    }
+    await (options ? setDoc(ref, data, options) : setDoc(ref, data));
+  };
+
   try {
     await Promise.race([
-      options ? setDoc(ref, data, options) : setDoc(ref, data),
+      runWrite(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           reject(
@@ -6566,16 +6792,41 @@ async function updateDocWithQuotaGuard(
       { code: 'resource-exhausted' }
     );
   }
+  const docPath = typeof ref?.path === 'string' ? ref.path : '';
   let timer: ReturnType<typeof setTimeout> | null = null;
+  const runUpdate = async () => {
+    if (docPath) {
+      try {
+        const adminData = toAdminFirestoreValue(data);
+        await adminDb.doc(docPath).update(adminData).catch(async (err: any) => {
+          const code = err?.code;
+          if (code === 5 || code === 'not-found' || String(err?.message || '').includes('NOT_FOUND')) {
+            await adminDb.doc(docPath).set(adminData, { merge: true });
+            return;
+          }
+          throw err;
+        });
+        return;
+      } catch (adminErr: any) {
+        if (isFirestoreQuotaError(adminErr)) throw adminErr;
+        if (!isMissingAdminCredsError(adminErr)) {
+          console.warn(`[ServerFirestore] adminDb.update(${docPath}) failed:`, adminErr?.message || adminErr);
+          throw adminErr;
+        }
+      }
+    }
+    await updateDoc(ref, data).catch(async (err: any) => {
+      if (err?.code === 'not-found') {
+        await setDoc(ref, data);
+        return;
+      }
+      throw err;
+    });
+  };
+
   try {
     await Promise.race([
-      updateDoc(ref, data).catch(async (err: any) => {
-        if (err?.code === 'not-found') {
-          await setDoc(ref, data);
-          return;
-        }
-        throw err;
-      }),
+      runUpdate(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           reject(
@@ -6744,9 +6995,9 @@ async function runBulkChannelSyncWorker(params: {
 
     // 2. Also merge Firestore docs if readable
     try {
-      const existingSnap = await getDocsFromServer(collection(db, 'movies'));
-      existingSnap.docs.forEach((d) => {
-        const m = d.data() as any;
+      const docs = await readServerCollectionDocs('movies', 10000);
+      docs.forEach((d) => {
+        const m = d.data as any;
         const existingSeed = seedCatalogMap.get(d.id);
         if (!existingSeed) {
           seedCatalogMap.set(d.id, { id: d.id, ...m });
@@ -7603,10 +7854,10 @@ async function runBulkChannelSyncWorker(params: {
         }
       }
 
-      // Persist full catalog to public/movies-seed.json after each chunk!
+      // Persist full catalog atomically after each chunk!
       try {
         const currentList = Array.from(seedCatalogMap.values());
-        fs.writeFileSync(SEED_CATALOG_PATH, JSON.stringify(currentList));
+        writeSeedCatalogToDisk(currentList);
       } catch (fErr) {
         console.warn('[BulkChannelSync] Could not write movies-seed.json:', fErr);
       }
@@ -7671,6 +7922,14 @@ async function runBulkChannelSyncWorker(params: {
     bulkSyncJob.errorMessage = err?.message || 'Bulk channel sync failed unexpectedly.';
     bulkSyncJob.updatedAtMs = Date.now();
     console.error('[BulkChannelSync] Worker error:', err);
+  } finally {
+    if (pendingResyncReason) {
+      const nextReason = pendingResyncReason;
+      pendingResyncReason = null;
+      setTimeout(() => {
+        scheduleServerAutoSync(nextReason, 350);
+      }, 200);
+    }
   }
 }
 
@@ -7822,17 +8081,12 @@ router.post('/backfill-print-badges', async (_req: Request, res: Response) => {
     } catch {}
 
     try {
-      const fsSnap = await Promise.race([
-        getDocsFromServer(collection(db, 'movies')),
-        new Promise<null>((r) => setTimeout(() => r(null), 12000)),
-      ]);
-      if (fsSnap) {
-        fsSnap.docs.forEach((d) => {
-          const data = d.data() as any;
-          const prev = byId.get(d.id) || {};
-          byId.set(d.id, { ...prev, ...data, id: d.id });
-        });
-      }
+      const docs = await readServerCollectionDocs('movies', 12000);
+      docs.forEach((d) => {
+        const data = d.data as any;
+        const prev = byId.get(d.id) || {};
+        byId.set(d.id, { ...prev, ...data, id: d.id });
+      });
     } catch {}
 
     const allMovies = Array.from(byId.values());

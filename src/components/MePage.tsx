@@ -21,6 +21,7 @@ import {
   EyeOff,
   AlertCircle,
   RefreshCw,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -549,6 +550,18 @@ export default function MePage() {
               <span className="text-xs sm:text-sm font-medium tabular-nums">{myLikes.length}</span>
               <ChevronRight size={17} />
             </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/downloads')}
+            className="w-full min-h-[56px] px-4 py-4 flex items-center justify-between hover:bg-white/[0.03] active:bg-white/[0.05] transition-colors cursor-pointer text-left"
+          >
+            <div className="flex items-center gap-3.5">
+              <Download size={20} className="text-neutral-200 stroke-[1.9]" />
+              <span className="text-sm sm:text-[15px] font-medium text-white">Downloads</span>
+            </div>
+            <ChevronRight size={17} className="text-neutral-400" />
           </button>
 
           <button

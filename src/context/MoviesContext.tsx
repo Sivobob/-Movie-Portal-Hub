@@ -37,8 +37,8 @@ const MoviesContext = createContext<MoviesContextValue>({
   refreshMovies: async () => {},
 });
 
-const FOREGROUND_HEARTBEAT_MS = 5000;
-const MIN_SERVER_SYNC_GAP_MS = 1200;
+const FOREGROUND_HEARTBEAT_MS = 15000;
+const MIN_SERVER_SYNC_GAP_MS = 1500;
 
 function hasRealPosterUrl(url?: string | null): boolean {
   const s = String(url || '').trim();
@@ -48,6 +48,23 @@ function hasRealPosterUrl(url?: string | null): boolean {
 function countMovieEpisodes(movie?: MovieData | null): number {
   if (!movie || !Array.isArray(movie.seasons)) return 0;
   return movie.seasons.reduce((acc, s) => acc + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0);
+}
+
+function buildCatalogSignature(list: MovieData[]): string {
+  if (!Array.isArray(list) || list.length === 0) return 'empty';
+  const parts: string[] = new Array(list.length);
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    const epCount = countMovieEpisodes(m);
+    const updated = getTimestampMs(m.updatedAt) || getTimestampMs(m.createdAt) || 0;
+    const views = Number(m.viewsCount || 0) || 0;
+    const lastSeason = Array.isArray(m.seasons) && m.seasons.length > 0 ? m.seasons[m.seasons.length - 1] : null;
+    const lastEp = lastSeason && Array.isArray(lastSeason.episodes) && lastSeason.episodes.length > 0
+      ? lastSeason.episodes[lastSeason.episodes.length - 1]
+      : null;
+    parts[i] = `${m.id}|${m.title}|${m.releaseYear}|${updated}|${m.qualityBadge || ''}|${m.streamingUrl || ''}|${m.posterUrl || ''}|${epCount}|${lastEp?.streamUrl || ''}|${views}`;
+  }
+  return parts.join('~');
 }
 
 function mergeMovieRecord(existing: MovieData | undefined, incoming: MovieData, preferIncoming: boolean): MovieData {
@@ -126,180 +143,31 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
 
   const [movies, setMovies] = useState<MovieData[]>(initialLocal);
   const [isLoading, setIsLoading] = useState<boolean>(initialLocal.length === 0);
-  const moviesRef = useRef<MovieData[]>(movies);
-  moviesRef.current = movies;
-  const lastCatalogMetaSigRef = useRef<string>('');
-
-  // Hydrate full catalog from IndexedDB + pre-bundled seed catalog + live SSE push updates
-  useEffect(() => {
-    let active = true;
-    let sse: EventSource | null = null;
-    let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let sseRetryMs = 1500;
-
-    const mergeIntoState = (incoming: MovieData[], preferIncoming: boolean) => {
-      if (!active || incoming.length === 0) return;
-      const normalized = sortMoviesList(
-        incoming
-          .filter(
-            (m: any) =>
-              m &&
-              m.id &&
-              m.published !== false &&
-              hasPlayableContent(m) &&
-              isSeriesComplete(m) &&
-              !isMovieDeleted(m.id, m.title, m.originalTitle)
-          )
-          .map((m: any) => normalizeMoviePosters(m) as MovieData)
-      );
-      setMovies((prev) => {
-        const prevById = new Map<string, MovieData>();
-        prev
-          .filter((p) => !isMovieDeleted(p.id, p.title, p.originalTitle))
-          .forEach((p) => prevById.set(p.id, p));
-
-        const map = new Map<string, MovieData>();
-        if (preferIncoming) {
-          normalized.forEach((m) => {
-            map.set(m.id, mergeMovieRecord(prevById.get(m.id), m, true));
-          });
-          const incomingIds = new Set(normalized.map((m) => m.id));
-          prev.forEach((m) => {
-            if (
-              !incomingIds.has(m.id) &&
-              !isMovieDeleted(m.id, m.title, m.originalTitle) &&
-              hasPlayableContent(m) &&
-              m.published !== false &&
-              !String(m.posterUrl || '').startsWith('data:image/svg+xml')
-            ) {
-              map.set(m.id, m);
-            }
-          });
-        } else {
-          prev
-            .filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
-            .forEach((m) => map.set(m.id, m));
-          normalized.forEach((m) => {
-            map.set(m.id, mergeMovieRecord(map.get(m.id), m, false));
-          });
-        }
-        const combined = sortMoviesList(
-          Array.from(map.values()).filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
-        );
-        saveLocalMovies(combined);
-        return combined;
-      });
-      setIsLoading(false);
-    };
-
-    fetchMergedMoviesCatalog()
-      .then((merged) => {
-        if (active && merged.length > 0) {
-          mergeIntoState(merged, true);
-        }
-      })
-      .catch(() => {});
-
-    getCatalogFromIdb()
-      .then((idbItems) => {
-        if (active && idbItems.length > 0) {
-          mergeIntoState(idbItems, false);
-        }
-      })
-      .catch(() => {});
-
-    const loadSeedCatalog = async () => {
-      const seedData = await fetchSeedCatalogJson();
-      if (active && seedData.length > 0) {
-        mergeIntoState(seedData, true);
-      }
-    };
-
-    const checkCatalogMetaAndReload = async () => {
-      try {
-        await loadSeedCatalog();
-        await syncFromServer(false);
-      } catch {}
-    };
-
-    const connectLiveCatalogSse = () => {
-      if (!active || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
-      if (sse) {
-        try {
-          sse.close();
-        } catch {}
-        sse = null;
-      }
-      try {
-        const url = buildApiUrl('/api/telegram/live-events');
-        sse = new EventSource(url);
-        sse.onopen = () => {
-          sseRetryMs = 1500;
-        };
-        sse.addEventListener('catalog_updated', (event: MessageEvent) => {
-          if (!active) return;
-          try {
-            const payload = event?.data ? JSON.parse(String(event.data)) : null;
-            const pushedMovies: MovieData[] = Array.isArray(payload?.movies)
-              ? payload.movies
-              : payload?.movie
-              ? [payload.movie]
-              : [];
-            if (pushedMovies.length > 0) {
-              mergeIntoState(pushedMovies, true);
-            }
-          } catch {}
-          void loadSeedCatalog();
-          void syncFromServer(true);
-        });
-        sse.onerror = () => {
-          if (sse) {
-            try {
-              sse.close();
-            } catch {}
-            sse = null;
-          }
-          if (!active) return;
-          if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
-          const wait = sseRetryMs;
-          sseRetryMs = Math.min(15000, sseRetryMs * 2);
-          sseReconnectTimer = setTimeout(connectLiveCatalogSse, wait);
-        };
-      } catch {}
-    };
-
-    void loadSeedCatalog().then(() => checkCatalogMetaAndReload());
-    connectLiveCatalogSse();
-    const interval = setInterval(checkCatalogMetaAndReload, 45000);
-    window.addEventListener('focus', checkCatalogMetaAndReload);
-    window.addEventListener('pageshow', checkCatalogMetaAndReload);
-    window.addEventListener('online', checkCatalogMetaAndReload);
-    document.addEventListener('visibilitychange', checkCatalogMetaAndReload);
-    return () => {
-      active = false;
-      clearInterval(interval);
-      if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
-      if (sse) {
-        try {
-          sse.close();
-        } catch {}
-      }
-      window.removeEventListener('focus', checkCatalogMetaAndReload);
-      window.removeEventListener('pageshow', checkCatalogMetaAndReload);
-      window.removeEventListener('online', checkCatalogMetaAndReload);
-      document.removeEventListener('visibilitychange', checkCatalogMetaAndReload);
-    };
-  }, []);
-
+  const lastSavedSigRef = useRef<string>(buildCatalogSignature(initialLocal));
   const isMountedRef = useRef(true);
   const lastServerSyncMsRef = useRef<number>(0);
+  const lastSeedFetchMsRef = useRef<number>(0);
   const lastSeenCatalogMarkerRef = useRef<number>(0);
   const syncInFlightRef = useRef<Promise<void> | null>(null);
   const resubscribeTriggerRef = useRef<() => void>(() => {});
+  const sseConnectedRef = useRef<boolean>(false);
 
-  const applyMovieList = useCallback((rawList: MovieData[], fromCache: boolean) => {
-    if (!isMountedRef.current) return;
-    const publishedOnly = sortMoviesList<MovieData>(
+  // Persist catalog asynchronously only when content actually changed (eliminates synchronous multi-MB JSON lag on WebView)
+  useEffect(() => {
+    const sig = buildCatalogSignature(movies);
+    if (sig === lastSavedSigRef.current) return;
+    lastSavedSigRef.current = sig;
+    const timer = setTimeout(() => {
+      try {
+        saveLocalMovies(movies);
+      } catch {}
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [movies]);
+
+  const mergeMoviesIntoState = useCallback((rawList: MovieData[], preferIncoming: boolean) => {
+    if (!isMountedRef.current || !Array.isArray(rawList) || rawList.length === 0) return;
+    const normalized = sortMoviesList<MovieData>(
       rawList
         .filter(
           (m: any) =>
@@ -313,21 +181,23 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         .map((m) => normalizeMoviePosters(m) as MovieData)
     );
 
-    setMovies((currentMovies) => {
-      const mergedMap = new Map<string, MovieData>();
-      currentMovies
+    setMovies((prev) => {
+      const prevSig = buildCatalogSignature(prev);
+      const map = new Map<string, MovieData>();
+      prev
         .filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
-        .forEach((m) => mergedMap.set(m.id, m));
-      publishedOnly.forEach((m) => {
-        mergedMap.set(m.id, mergeMovieRecord(mergedMap.get(m.id), m, !fromCache));
+        .forEach((m) => map.set(m.id, m));
+      normalized.forEach((m) => {
+        map.set(m.id, mergeMovieRecord(map.get(m.id), m, preferIncoming));
       });
       const combined = sortMoviesList(
-        Array.from(mergedMap.values()).filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
+        Array.from(map.values()).filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
       );
-      saveLocalMovies(combined);
+      if (buildCatalogSignature(combined) === prevSig) {
+        return prev;
+      }
       return combined;
     });
-
     setIsLoading(false);
   }, []);
 
@@ -351,7 +221,9 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
           const docsList = snap.docs.map(
             (d) => ({ id: d.id, ...d.data() } as MovieData)
           );
-          applyMovieList(docsList, false);
+          if (docsList.length > 0) {
+            mergeMoviesIntoState(docsList, true);
+          }
         } catch (err) {
           handleFirestoreError(err, OperationType.LIST, 'movies', false);
         } finally {
@@ -362,26 +234,64 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       syncInFlightRef.current = task;
       return task;
     },
-    [applyMovieList]
+    [mergeMoviesIntoState]
   );
 
   const refreshMovies = useCallback(
     async (forceResubscribe = false) => {
+      const seedData = await fetchSeedCatalogJson().catch(() => []);
+      if (isMountedRef.current && seedData.length > 0) {
+        mergeMoviesIntoState(seedData, true);
+      }
       await syncFromServer(true);
       if (forceResubscribe) {
         resubscribeTriggerRef.current();
       }
     },
-    [syncFromServer]
+    [mergeMoviesIntoState, syncFromServer]
   );
 
   useEffect(() => {
     isMountedRef.current = true;
+    let active = true;
     let unsubMovies: (() => void) | null = null;
     let unsubSyncMarker: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let resumeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let sse: EventSource | null = null;
+    let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let sseRetryMs = 1500;
     let bc: BroadcastChannel | null = null;
+
+    const loadSeedCatalog = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSeedFetchMsRef.current < 10_000) return;
+      lastSeedFetchMsRef.current = now;
+      const seedData = await fetchSeedCatalogJson().catch(() => []);
+      if (active && seedData.length > 0) {
+        mergeMoviesIntoState(seedData, true);
+      }
+    };
+
+    // Hydrate from cached catalog + IDB + seed on initial boot
+    fetchMergedMoviesCatalog()
+      .then((merged) => {
+        if (active && merged.length > 0) {
+          mergeMoviesIntoState(merged, true);
+        }
+      })
+      .catch(() => {});
+
+    getCatalogFromIdb()
+      .then((idbItems) => {
+        if (active && idbItems.length > 0) {
+          mergeMoviesIntoState(idbItems, false);
+        }
+      })
+      .catch(() => {});
+
+    void loadSeedCatalog(true);
 
     const publishedQuery = query(collection(db, 'movies'), where('published', '==', true));
 
@@ -396,7 +306,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
 
       unsubMovies = onSnapshot(
         publishedQuery,
-        { includeMetadataChanges: true },
+        { includeMetadataChanges: false },
         (snapshot) => {
           if (!isMountedRef.current) return;
           if (!snapshot.metadata.fromCache) {
@@ -405,7 +315,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
           const docsList = snapshot.docs.map(
             (d) => ({ id: d.id, ...d.data() } as MovieData)
           );
-          applyMovieList(docsList, snapshot.metadata.fromCache);
+          mergeMoviesIntoState(docsList, !snapshot.metadata.fromCache);
         },
         (err) => {
           handleFirestoreError(err, OperationType.LIST, 'movies', false);
@@ -418,7 +328,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
             retryTimer = setTimeout(() => {
               attachMoviesSnapshot();
               syncFromServer(true);
-            }, isMissingDb ? 60000 : 3000);
+            }, isMissingDb ? 60000 : 3500);
           }
         }
       );
@@ -426,10 +336,10 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
 
     resubscribeTriggerRef.current = attachMoviesSnapshot;
 
-    // 1. Primary real-time listener on movies collection
+    // 1. Primary real-time Firestore listener on movies collection
     attachMoviesSnapshot();
     // 2. Immediate fresh server fetch on boot
-    syncFromServer(true);
+    void syncFromServer(true);
 
     // 3. Secondary real-time listener on lightweight 1-doc sync marker (app_config/catalog_sync)
     unsubSyncMarker = onSnapshot(
@@ -442,15 +352,65 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
           const hadPreviousMarker = lastSeenCatalogMarkerRef.current > 0;
           lastSeenCatalogMarkerRef.current = updatedAt;
           if (hadPreviousMarker) {
-            syncFromServer(true);
+            void syncFromServer(true);
           }
         }
       },
       () => {}
     );
 
-    // 4. Lightweight 1-doc heartbeat check for mobile Safari/PWA/WebView where long-poll can pause
-    const checkCatalogMarkerFromServer = async (reattachOnChange = false) => {
+    // 4. Live Server-Sent Events stream for zero-latency Telegram push updates
+    const connectLiveCatalogSse = () => {
+      if (!active || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+      if (sse) {
+        try {
+          sse.close();
+        } catch {}
+        sse = null;
+      }
+      try {
+        const url = buildApiUrl('/api/telegram/live-events');
+        sse = new EventSource(url);
+        sse.onopen = () => {
+          sseConnectedRef.current = true;
+          sseRetryMs = 1500;
+        };
+        sse.addEventListener('catalog_updated', (event: MessageEvent) => {
+          if (!active) return;
+          try {
+            const payload = event?.data ? JSON.parse(String(event.data)) : null;
+            const pushedMovies: MovieData[] = Array.isArray(payload?.movies)
+              ? payload.movies
+              : payload?.movie
+              ? [payload.movie]
+              : [];
+            if (pushedMovies.length > 0) {
+              mergeMoviesIntoState(pushedMovies, true);
+            }
+          } catch {}
+          void loadSeedCatalog(true);
+          void syncFromServer(true);
+        });
+        sse.onerror = () => {
+          sseConnectedRef.current = false;
+          if (sse) {
+            try {
+              sse.close();
+            } catch {}
+            sse = null;
+          }
+          if (!active) return;
+          if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+          const wait = sseRetryMs;
+          sseRetryMs = Math.min(15000, sseRetryMs * 2);
+          sseReconnectTimer = setTimeout(connectLiveCatalogSse, wait);
+        };
+      } catch {}
+    };
+    connectLiveCatalogSse();
+
+    // 5. Lightweight foreground heartbeat (never tears down active onSnapshot when catalog is unchanged)
+    const checkCatalogMarkerFromServer = async () => {
       if (!isMountedRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
@@ -460,12 +420,8 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
           if (updatedAt > lastSeenCatalogMarkerRef.current) {
             lastSeenCatalogMarkerRef.current = updatedAt;
             await syncFromServer(true);
-            if (reattachOnChange) {
-              attachMoviesSnapshot();
-            }
+            void loadSeedCatalog(true);
           }
-        } else if (reattachOnChange) {
-          await syncFromServer(false);
         }
       } catch {
         // Fallback silently if offline
@@ -473,15 +429,18 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     };
 
     heartbeatTimer = setInterval(() => {
-      checkCatalogMarkerFromServer(true);
+      void checkCatalogMarkerFromServer();
+      if (!sseConnectedRef.current) {
+        void loadSeedCatalog(false);
+      }
     }, FOREGROUND_HEARTBEAT_MS);
 
-    // 5. Same-device & cross-tab instant updates
+    // 6. Same-device & cross-tab instant updates
     const handleDirectMovieUpsert = (event: Event) => {
       const detail = (event as CustomEvent)?.detail;
       const list: MovieData[] = Array.isArray(detail) ? detail : detail?.id ? [detail] : [];
       if (list.length > 0) {
-        applyMovieList(list, false);
+        mergeMoviesIntoState(list, true);
       }
     };
     window.addEventListener('telegram_direct_movie_upsert', handleDirectMovieUpsert);
@@ -489,16 +448,16 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     const handleLocalMoviesUpdated = (event?: Event) => {
       const detail = (event as CustomEvent)?.detail;
       if (detail && detail.id) {
-        applyMovieList([detail], false);
+        mergeMoviesIntoState([detail], true);
         return;
       }
       const local = sortMoviesList(
         getLocalMovies().filter((m: any) => m && m.published !== false && hasPlayableContent(m) && isSeriesComplete(m))
       );
-      if (local.length > 0 || getLocalMovies().length === 0) {
-        applyMovieList(local, false);
+      if (local.length > 0) {
+        mergeMoviesIntoState(local, true);
       }
-      syncFromServer(true);
+      void syncFromServer(true);
     };
     window.addEventListener('movies_updated', handleLocalMoviesUpdated);
 
@@ -507,7 +466,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         bc = new BroadcastChannel('movie_portal_updates');
         bc.onmessage = (event) => {
           if (event.data?.type === 'DIRECT_MOVIE_UPSERT' && event.data?.movie?.id) {
-            applyMovieList([event.data.movie], false);
+            mergeMoviesIntoState([event.data.movie], true);
           } else if (event.data?.type === 'MOVIES_UPDATED' || event.data?.type === 'NEW_RELEASE') {
             handleLocalMoviesUpdated();
           }
@@ -515,16 +474,31 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       } catch {}
     }
 
-    // 6. Resume listeners for iOS Safari / PWA WebClip / Android WebView
-    const handleResume = () => {
+    // 7. Debounced unified resume handler (prevents focus + visibilitychange + APK resume storm)
+    const scheduleResumeSync = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      checkCatalogMarkerFromServer(true);
-      syncFromServer(false);
+      if (resumeDebounceTimer) clearTimeout(resumeDebounceTimer);
+      resumeDebounceTimer = setTimeout(() => {
+        resumeDebounceTimer = null;
+        if (!isMountedRef.current) return;
+        if (!sse) connectLiveCatalogSse();
+        void checkCatalogMarkerFromServer();
+        void loadSeedCatalog(false);
+        void syncFromServer(false);
+      }, 250);
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        scheduleResumeSync();
+      }
     };
 
     const handleOnline = () => {
       attachMoviesSnapshot();
-      syncFromServer(true);
+      connectLiveCatalogSse();
+      void loadSeedCatalog(true);
+      void syncFromServer(true);
     };
 
     const handleMovieViewRecorded = (event: Event) => {
@@ -540,13 +514,16 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener('movie_view_recorded', handleMovieViewRecorded);
 
-    window.addEventListener('focus', handleResume);
-    window.addEventListener('pageshow', handleResume);
+    window.addEventListener('focus', scheduleResumeSync);
+    window.addEventListener('pageshow', scheduleResumeSync);
+    window.addEventListener('movie_portal_resume_sync', scheduleResumeSync);
     window.addEventListener('online', handleOnline);
-    document.addEventListener('visibilitychange', handleResume);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      active = false;
       isMountedRef.current = false;
+      sseConnectedRef.current = false;
       if (unsubMovies) {
         try {
           unsubMovies();
@@ -559,6 +536,13 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       }
       if (retryTimer) clearTimeout(retryTimer);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (resumeDebounceTimer) clearTimeout(resumeDebounceTimer);
+      if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+      if (sse) {
+        try {
+          sse.close();
+        } catch {}
+      }
       if (bc) {
         try {
           bc.close();
@@ -567,12 +551,13 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('telegram_direct_movie_upsert', handleDirectMovieUpsert);
       window.removeEventListener('movies_updated', handleLocalMoviesUpdated);
       window.removeEventListener('movie_view_recorded', handleMovieViewRecorded);
-      window.removeEventListener('focus', handleResume);
-      window.removeEventListener('pageshow', handleResume);
+      window.removeEventListener('focus', scheduleResumeSync);
+      window.removeEventListener('pageshow', scheduleResumeSync);
+      window.removeEventListener('movie_portal_resume_sync', scheduleResumeSync);
       window.removeEventListener('online', handleOnline);
-      document.removeEventListener('visibilitychange', handleResume);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [applyMovieList, syncFromServer]);
+  }, [mergeMoviesIntoState, syncFromServer]);
 
   return (
     <MoviesContext.Provider value={{ movies, isLoading, refreshMovies }}>

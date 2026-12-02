@@ -39,6 +39,7 @@ import {
   getRemoteTranscodeBackendUrl,
   hasRemoteTranscodeBackend,
   isUsingLocalNativeBridge,
+  PRE_BACKEND_URL,
   probeWorkingBackendUrl,
 } from '../utils/apiConfig';
 import { fetchStreamInfo, formatClockTime, getCachedStreamInfo, parseDurationToSeconds } from '../utils/duration';
@@ -224,6 +225,7 @@ export default function VideoPlayerModal({
   const showIntroRef = useRef(true);
   showIntroRef.current = showIntro;
   const currentMediaSessionIdRef = useRef<string>('');
+  const triggerHtml5StartRef = useRef<(() => void) | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const isPlayingRef = useRef(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -441,11 +443,11 @@ export default function VideoPlayerModal({
     setCurrentEpisodeTitle(title);
   }, [videoUrl, title]);
 
-  // Media session key identifies a specific movie or series episode
+  // Media session key identifies a specific movie or series episode (never changes on pause/resume/seek/metadata enrich)
   const currentMediaSessionKey = useMemo(() => {
-    const mId = movie?.id || movie?.imdbId || title;
+    const mId = movie?.id || movie?.imdbId || movie?.title || title;
     return `${mId}_s${activeSeasonIdx}_e${activeEpisodeIdx}`;
-  }, [movie?.id, movie?.imdbId, title, activeSeasonIdx, activeEpisodeIdx]);
+  }, [movie?.id, movie?.imdbId, movie?.title, title, activeSeasonIdx, activeEpisodeIdx]);
 
   useEffect(() => {
     if (isOpen) {
@@ -630,7 +632,7 @@ export default function VideoPlayerModal({
   };
 
   const handleGestureStart = (clientX: number, clientY: number, height: number, id = 1) => {
-    if (isLocked || error || isYouTube) return;
+    if (showIntroRef.current || isLocked || error || isYouTube) return;
     const side: 'left' | 'right' = clientX < window.innerWidth / 2 ? 'left' : 'right';
     const bridge = (window as any).AndroidPlayerBridge;
 
@@ -672,7 +674,7 @@ export default function VideoPlayerModal({
 
   const handleGestureMove = (clientX: number, clientY: number, id = 1) => {
     const st = swipeStateRef.current;
-    if (!st || st.pointerId !== id || isLocked || error || isYouTube) return;
+    if (!st || st.pointerId !== id || showIntroRef.current || isLocked || error || isYouTube) return;
 
     const dx = clientX - st.startX;
     const dy = st.startY - clientY; // positive = swipe UP (bottom -> top)
@@ -784,6 +786,7 @@ export default function VideoPlayerModal({
 
   const handleViewportTap = (e: React.MouseEvent<HTMLDivElement>) => {
     e.stopPropagation();
+    if (showIntroRef.current) return;
     if (swipeConsumedClickRef.current) {
       swipeConsumedClickRef.current = false;
       return;
@@ -1455,7 +1458,7 @@ export default function VideoPlayerModal({
       if (durHint > 0) hlsQs += `&dur=${durHint}`;
       if (startHint >= 4) hlsQs += `&start=${startHint}`;
       if (Capacitor.isNativePlatform()) {
-        const remoteBase = getRemoteTranscodeBackendUrl() || getApiBaseUrl() || 'https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app';
+        const remoteBase = getRemoteTranscodeBackendUrl() || getApiBaseUrl() || PRE_BACKEND_URL;
         setPlayableUrl(`${remoteBase}/api/telegram/hls/playlist.m3u8${hlsQs}`);
       } else {
         setPlayableUrl(buildApiUrl(`/api/telegram/hls/playlist.m3u8${hlsQs}`));
@@ -1479,7 +1482,7 @@ export default function VideoPlayerModal({
 
     let apiUrl: string;
     if (Capacitor.isNativePlatform() && plan.effectiveMode !== 'direct') {
-      const remoteBase = getRemoteTranscodeBackendUrl() || getApiBaseUrl() || 'https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app';
+      const remoteBase = getRemoteTranscodeBackendUrl() || getApiBaseUrl() || PRE_BACKEND_URL;
       apiUrl = `${remoteBase}/api/stream${params}`;
     } else {
       apiUrl = buildApiUrl(`/api/stream${params}`);
@@ -1685,13 +1688,21 @@ export default function VideoPlayerModal({
   const exoModeActive = Boolean(isOpen && !showIntro && !isYouTube && canUseNativeExo && playableUrl && fallbackStage !== 'level4_error');
 
   const handleIntroComplete = useCallback(() => {
+    showIntroRef.current = false;
+    swipeStateRef.current = null;
+    swipeConsumedClickRef.current = false;
+    setGestureHud(null);
     setShowIntro(false);
-    if (videoRef.current && !canUseNativeExo) {
-      if (!wasMutedByAutoplayRef.current) {
-        videoRef.current.muted = false;
-        setIsAutoplayMuted(false);
+    if (!canUseNativeExo) {
+      if (triggerHtml5StartRef.current) {
+        triggerHtml5StartRef.current();
+      } else if (videoRef.current) {
+        if (!wasMutedByAutoplayRef.current) {
+          videoRef.current.muted = false;
+          setIsAutoplayMuted(false);
+        }
+        videoRef.current.play().catch(() => {});
       }
-      videoRef.current.play().catch(() => {});
     }
   }, [canUseNativeExo]);
 
@@ -2199,7 +2210,7 @@ export default function VideoPlayerModal({
         if (st.ended && !endedHandled) {
           const knownDur = knownDurationRef.current || durationRef.current || 0;
           const isPrematureEnd = knownDur > 90 && effectiveTime > 10 && effectiveTime < knownDur - 25;
-          if (isPrematureEnd && exoNetworkRecoveryAttemptsRef.current < 20) {
+          if (isPrematureEnd && exoNetworkRecoveryAttemptsRef.current < 4) {
             escalateExoPlayback('premature_eof', effectiveTime);
             return;
           }
@@ -2380,6 +2391,12 @@ export default function VideoPlayerModal({
       } else {
         isPlayInFlight = false;
       }
+    };
+
+    triggerHtml5StartRef.current = () => {
+      if (cancelled) return;
+      tryApplyPendingSeek();
+      startHtml5Playback();
     };
 
     let hlsRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2840,7 +2857,7 @@ export default function VideoPlayerModal({
         knownDur > 90 &&
         activePos > 10 &&
         activePos < knownDur - 25 &&
-        html5NetworkRecoveryAttemptsRef.current < 20;
+        html5NetworkRecoveryAttemptsRef.current < 4;
       if (isPrematureHtml5End) {
         html5NetworkRecoveryAttemptsRef.current += 1;
         setIsLoading(true);
@@ -2898,8 +2915,8 @@ export default function VideoPlayerModal({
           setStreamFallbackMode('transcode');
           return;
         }
-        // Same-mode transient mid-stream reconnect (never permanently drop a movie mid-way on transient glitches)
-        if (currentTimeRef.current >= 5 && html5NetworkRecoveryAttemptsRef.current < 20) {
+        // Same-mode transient mid-stream reconnect (bounded retries so broken sources fail cleanly)
+        if (currentTimeRef.current >= 5 && html5NetworkRecoveryAttemptsRef.current < 4) {
           html5NetworkRecoveryAttemptsRef.current += 1;
           const activePos = currentTimeRef.current;
           setIsLoading(true);
@@ -2921,13 +2938,13 @@ export default function VideoPlayerModal({
           setUseLocalBridgeFallback(true);
           return;
         }
-      } else if (currentTimeRef.current >= 5 && html5NetworkRecoveryAttemptsRef.current < 20) {
+      } else if (currentTimeRef.current >= 5 && html5NetworkRecoveryAttemptsRef.current < 4) {
         html5NetworkRecoveryAttemptsRef.current += 1;
         setIsLoading(true);
         resumeOffsetRef.current = currentTimeRef.current;
         setTimeout(() => {
           if (!cancelled) setHtml5ReconnectNonce((n) => n + 1);
-        }, 1200);
+        }, Math.min(3500, 1000 * html5NetworkRecoveryAttemptsRef.current));
         return;
       }
 
@@ -3122,7 +3139,7 @@ export default function VideoPlayerModal({
           } catch {}
         }
         video.play().catch(() => {});
-      } else if (hasPlayedAnyFrame && stallMs >= 26000 && html5NetworkRecoveryAttemptsRef.current < 20) {
+      } else if (hasPlayedAnyFrame && stallMs >= 26000 && html5NetworkRecoveryAttemptsRef.current < 4) {
         html5NetworkRecoveryAttemptsRef.current += 1;
         const activePos = currentTimeRef.current || posNow;
         console.warn(`[VideoPlayer] HTML5/HLS stalled >26s at ${activePos.toFixed(1)}s. Reconnecting (#${html5NetworkRecoveryAttemptsRef.current})...`);
@@ -3133,11 +3150,17 @@ export default function VideoPlayerModal({
           setStreamStartOffset(Math.floor(activePos));
         }
         setHtml5ReconnectNonce((n) => n + 1);
+      } else if (hasPlayedAnyFrame && stallMs >= 26000 && html5NetworkRecoveryAttemptsRef.current >= 4) {
+        setIsLoading(false);
+        setIsPlaying(false);
+        setError('stream_error');
+        setErrorDetail('Stream timed out after multiple retries. Tap Retry to continue.');
       }
     }, 1000);
 
     return () => {
       cancelled = true;
+      triggerHtml5StartRef.current = null;
       clearTimeout(seekFallbackTimer);
       clearTimeout(safetyTimer);
       clearInterval(html5StallWatchdog);
@@ -3152,6 +3175,7 @@ export default function VideoPlayerModal({
         video.pause();
         video.removeAttribute('src');
         video.querySelectorAll('source').forEach((s) => s.remove());
+        video.load();
       } catch {}
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
@@ -3176,7 +3200,7 @@ export default function VideoPlayerModal({
   // Keyboard shortcut listener (Space = play/pause, Left/Right = skip, Escape = close)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isOpen) return;
+      if (!isOpen || showIntroRef.current) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -3756,7 +3780,7 @@ export default function VideoPlayerModal({
                   src={useHlsJsSrc ? undefined : (playableUrl || undefined)}
                   poster={!hasDecodedFrame && currentTime < 1.2 && posterUrl ? posterUrl : undefined}
                   playsInline
-                  autoPlay
+                  autoPlay={false}
                   muted={isAutoplayMuted}
                   preload="auto"
                   controlsList="nodownload"

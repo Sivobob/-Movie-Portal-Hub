@@ -419,8 +419,8 @@ test('sorts movies and series strictly year-wise descending (2026 -> 2025 -> 202
   assert.deepEqual(sorted.map((m) => getMovieReleaseYear(m)), [2026, 2025, 2024]);
 });
 
-test('blocks incomplete partial series like THE COURT (E49-E52 only) from publishing', () => {
-  const theCourtIncomplete = {
+test('publishes series universally when any season has playable episodes and blocks empty/unplayable records', () => {
+  const playableSeries = {
     id: 'tg_series_court',
     title: 'THE COURT',
     originalCategory: 'Web Series',
@@ -430,31 +430,75 @@ test('blocks incomplete partial series like THE COURT (E49-E52 only) from publis
         episodes: [
           { episodeNumber: 49, title: 'Episode 49', streamUrl: 'https://t.me/c/1/49', durationSec: 1440 },
           { episodeNumber: 50, title: 'Episode 50', streamUrl: 'https://t.me/c/1/50', durationSec: 1140 },
-          { episodeNumber: 51, title: 'Episode 51', streamUrl: 'https://t.me/c/1/51', durationSec: 1140 },
-          { episodeNumber: 52, title: 'Episode 52', streamUrl: 'https://t.me/c/1/52', durationSec: 1380 },
         ],
       },
     ],
   };
-  assert.equal(isSeriesComplete(theCourtIncomplete), false);
+  assert.equal(isSeriesComplete(playableSeries), true);
 
-  const completeMiniSeries = {
-    id: 'tg_series_full',
-    title: 'Kappi Squad',
+  const emptyStreamSeries = {
+    id: 'tg_series_empty',
+    title: 'Empty Series',
     originalCategory: 'Web Series',
     seasons: [
       {
         seasonNumber: 1,
-        episodes: [
-          { episodeNumber: 1, title: 'Episode 1', streamUrl: 'https://t.me/c/1/1', durationSec: 2004 },
-          { episodeNumber: 2, title: 'Episode 2', streamUrl: 'https://t.me/c/1/2', durationSec: 1515 },
-          { episodeNumber: 3, title: 'Episode 3', streamUrl: 'https://t.me/c/1/3', durationSec: 1377 },
-          { episodeNumber: 4, title: 'Episode 4', streamUrl: 'https://t.me/c/1/4', durationSec: 1445 },
-        ],
+        episodes: [{ episodeNumber: 1, title: 'Episode 1', streamUrl: '' }],
       },
     ],
   };
-  assert.equal(isSeriesComplete(completeMiniSeries), true);
-  assert.equal(isSeriesComplete(completeMiniSeries, { 1: 8 }), false);
+  assert.equal(isSeriesComplete(emptyStreamSeries), false);
 });
 
+test('accurately detects movie vs series metadata, prevents episode-number year confusion, and strips technical noise', () => {
+  const gunmaaster = parseTelegramMovieMeta(
+    'Gunmaaster G9 2026 1080p Hindi.mkv',
+    'Gunmaaster G9 2026 1080p Hindi',
+    1920,
+    1080
+  );
+  assert.equal(gunmaaster.cleanTitle, 'Gunmaaster G9');
+  assert.equal(gunmaaster.year, 2026);
+  assert.equal(gunmaaster.quality, '1080p');
+  assert.equal(gunmaaster.languageHint, 'Hindi');
+  assert.equal(gunmaaster.isSeriesEpisode, false);
+  assert.equal(gunmaaster.seasonNumber, null);
+  assert.equal(gunmaaster.episodeNumber, null);
+
+  const campus = parseTelegramMovieMeta(
+    'Campus Diaries S02 E01 1080p Hindi.mkv',
+    'Campus Diaries S02 E01 1080p Hindi',
+    1920,
+    1080
+  );
+  assert.equal(campus.cleanTitle, 'Campus Diaries');
+  assert.equal(campus.isSeriesEpisode, true);
+  assert.equal(campus.seasonNumber, 2);
+  assert.equal(campus.episodeNumber, 1);
+  assert.equal(campus.episodeTitle, 'Episode 1');
+  assert.equal(campus.quality, '1080p');
+  assert.equal(campus.languageHint, 'Hindi');
+  assert.equal(campus.year, null);
+
+  // Episode numbers >= 1900 must never be misclassified as release years
+  const highEp = parseTelegramMovieMeta('Dark Show Episode 2001 1080p Hindi.mkv', '', 1920, 1080);
+  assert.equal(highEp.cleanTitle, 'Dark Show');
+  assert.equal(highEp.isSeriesEpisode, true);
+  assert.equal(highEp.episodeNumber, 2001);
+  assert.equal(highEp.year, null);
+
+  const compactHighEp = parseTelegramMovieMeta('Dark Show E1999 720p.mp4', '', 1280, 720);
+  assert.equal(compactHighEp.cleanTitle, 'Dark Show');
+  assert.equal(compactHighEp.isSeriesEpisode, true);
+  assert.equal(compactHighEp.episodeNumber, 1999);
+  assert.equal(compactHighEp.year, null);
+
+  // Technical noise (MIME, JSON payload, Telegram numeric IDs) must be stripped and missing fields never fabricated
+  const noisy = parseTelegramMovieMeta(
+    '-1004451036277_video/mp4_VID_001.mp4',
+    '{"file_id":"BQAC123","mime_type":"video/mp4","chat_id":-1004451036277}\nchat_id: -1004451036277\nvideo/x-matroska'
+  );
+  assert.equal(noisy.cleanTitle, '');
+  assert.equal(noisy.year, null);
+  assert.equal(noisy.isSeriesEpisode, false);
+});

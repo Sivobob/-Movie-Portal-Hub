@@ -23,7 +23,7 @@ const MovieCard = memo(({
       whileTap={{ scale: 0.98 }}
       onClick={onClick}
     >
-      <div className="relative rounded-xl overflow-hidden aspect-[2/3] shadow-lg shadow-black/50 border border-white/10 group-hover:border-purple-500/60 bg-[#12101a] transition-colors">
+      <div className="relative rounded-xl overflow-hidden aspect-[2/3] shadow-lg shadow-black/80 border border-white/15 group-hover:border-white/45 bg-black transition-colors">
         <PosterImage
           posterUrl={movie.posterUrl}
           backdropUrl={movie.backdropUrl}
@@ -37,17 +37,17 @@ const MovieCard = memo(({
         />
 
         {qualityBadge && (
-          <div className="absolute top-2 right-2 bg-black/85 border border-purple-500/40 text-purple-300 text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider shadow z-10">
+          <div className="absolute top-2 right-2 bg-black/85 border border-white/20 text-white text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider shadow z-10">
             {qualityBadge}
           </div>
         )}
       </div>
 
       <div className="mt-1.5 px-0.5 min-w-0">
-        <h3 className="text-gray-900 text-xs sm:text-[13px] font-bold truncate group-hover:text-purple-700 transition-colors leading-snug">
+        <h3 className="text-white text-xs sm:text-[13px] font-bold truncate group-hover:text-neutral-200 transition-colors leading-snug">
           {movie.title}
         </h3>
-        <p className="text-neutral-600 text-[11px] font-medium truncate mt-0.5">
+        <p className="text-neutral-400 text-[11px] font-medium truncate mt-0.5">
           {releaseYear ? String(releaseYear) : movie.displayCategory || (isSeries ? 'Series' : 'Movie')}
         </p>
       </div>
