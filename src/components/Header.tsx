@@ -128,7 +128,7 @@ export default function Header() {
                 posterUrl: entry.posterUrl,
                 backdropUrl: entry.backdropUrl,
                 createdAtMs: getTimestampMs(entry.createdAtMs || entry.createdAt) || Date.now(),
-                subtitle: String(entry.message || entry.genre || 'Just added to Movie Portal'),
+                subtitle: String(entry.message || entry.genre || 'Just added to Movie Hub'),
               });
             }
           }
@@ -445,7 +445,7 @@ export default function Header() {
         }`}
       >
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 px-3.5 sm:px-6 py-2.5 pt-[max(0.65rem,env(safe-area-inset-top))]">
-          {/* Brand Logo: Purple Rounded Play Icon + Movie Portal + Tagline */}
+          {/* Brand Logo: Purple Rounded Play Icon + Movie Hub + Tagline */}
           <button
             type="button"
             onClick={() => navigate('/')}
@@ -454,7 +454,7 @@ export default function Header() {
             onTouchEnd={cancelLogoLongPress}
             onTouchCancel={cancelLogoLongPress}
             className="flex items-center gap-2.5 sm:gap-3 min-w-0 cursor-pointer active:scale-[0.98] transition-transform text-left"
-            aria-label="Movie Portal Home"
+            aria-label="Movie Hub Home"
           >
             <div className="w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center flex-shrink-0 drop-shadow-[0_4px_14px_rgba(147,51,234,0.55)]">
               <svg viewBox="0 0 40 40" className="w-full h-full" fill="none" aria-hidden="true">
@@ -478,7 +478,7 @@ export default function Header() {
                   Movie
                 </span>
                 <span className="text-[20px] sm:text-[23px] font-extrabold tracking-tight text-[#a855f7]">
-                  Portal
+                  Hub
                 </span>
               </div>
               <p className="text-[10px] sm:text-[11px] font-medium text-neutral-400 tracking-wide mt-0.5 truncate">
@@ -553,7 +553,7 @@ export default function Header() {
                 <div>
                   <h3 className="text-base font-bold text-white leading-tight">Notifications</h3>
                   <p className="text-[11px] text-neutral-400">
-                    {unreadCount > 0 ? `${unreadCount} new release updates` : 'Latest releases on Movie Portal'}
+                    {unreadCount > 0 ? `${unreadCount} new release updates` : 'Latest releases on Movie Hub'}
                   </p>
                 </div>
               </div>
@@ -753,12 +753,12 @@ export default function Header() {
               <div className="flex items-center gap-3 min-w-0">
                 <img
                   src="/apple-touch-icon.png"
-                  alt="Movie Portal"
+                  alt="Movie Hub"
                   className="w-12 h-12 rounded-2xl object-contain border border-white/15 bg-black flex-shrink-0 shadow-md"
                 />
                 <div className="min-w-0">
                   <h3 className="font-black text-base tracking-tight text-white">
-                    Download Movie Portal for iPhone
+                    Download Movie Hub for iPhone
                   </h3>
                   <p className="text-[11px] text-neutral-400">
                     Works on all iPhones &amp; all iOS versions (iOS 12 &ndash; iOS 18+)
@@ -792,7 +792,7 @@ export default function Header() {
                   className="w-full py-2 px-3 rounded-xl bg-black/50 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {copiedLink ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} className="text-purple-400" />}
-                  <span>{copiedLink ? 'Link Copied! Paste in Safari' : 'Copy Movie Portal Link for Safari'}</span>
+                  <span>{copiedLink ? 'Link Copied! Paste in Safari' : 'Copy Movie Hub Link for Safari'}</span>
                 </button>
               </div>
             )}
@@ -872,7 +872,7 @@ export default function Header() {
                     <ExternalLink size={15} />
                   </div>
                   <p>
-                    3. Tap <strong className="text-white">Add</strong> &mdash; launch <strong className="text-white">Movie Portal</strong> fullscreen from your Home Screen!
+                    3. Tap <strong className="text-white">Add</strong> &mdash; launch <strong className="text-white">Movie Hub</strong> fullscreen from your Home Screen!
                   </p>
                 </div>
               </div>

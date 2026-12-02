@@ -60,7 +60,7 @@ public class ReleaseNotificationHelper {
         try {
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
-                "Movie Portal Releases",
+                "Movie Hub Releases",
                 NotificationManager.IMPORTANCE_HIGH
             );
             channel.setDescription("New movies, web series and anime episode alerts");

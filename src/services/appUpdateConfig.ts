@@ -31,7 +31,7 @@ export function resolveApkDownloadUrl(rawUrl?: string | null): string {
 }
 
 export const DEFAULT_UPDATE_MESSAGE =
-  'Movie Portal v3.5.351: Holl Print quality badges, real-time Telegram sync, and forced in-app update popup.';
+  'Movie Hub v3.5.351: Holl Print quality badges, real-time Telegram sync, and forced in-app update popup.';
 
 const FS_PROJECT_ID = String((firebaseConfig as any).projectId || 'movie-portal-apk').trim();
 const FS_DB_ID = String((firebaseConfig as any).firestoreDatabaseId || '(default)').trim() || '(default)';

@@ -1238,7 +1238,7 @@ public class MainActivity extends BridgeActivity {
                 if (bestLatestVer.isEmpty()) return;
                 if (bestApkUrl.isEmpty()) bestApkUrl = OFFICIAL_APK_DOWNLOAD_URL;
                 if (bestMsg.isEmpty()) {
-                    bestMsg = "Movie Portal v" + bestLatestVer + " is ready! Download and install directly inside the app.";
+                    bestMsg = "Movie Hub v" + bestLatestVer + " is ready! Download and install directly inside the app.";
                 }
                 if (bestMinVer.isEmpty()) {
                     bestMinVer = bestMandatory ? bestLatestVer : "1.0.0";
@@ -3964,7 +3964,7 @@ public class MainActivity extends BridgeActivity {
             }
 
             MediaMetadata metadata = new MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE);
-            metadata.putString(MediaMetadata.KEY_TITLE, (title != null && !title.isEmpty()) ? title : "Movie Portal");
+            metadata.putString(MediaMetadata.KEY_TITLE, (title != null && !title.isEmpty()) ? title : "Movie Hub");
             if (posterUrl != null) {
                 String cleanPoster = posterUrl.trim();
                 if (cleanPoster.startsWith("https://") || cleanPoster.startsWith("http://")) {
@@ -4822,7 +4822,7 @@ public class MainActivity extends BridgeActivity {
             File partFile = new File(dir, cleanId + ".mp4.part");
             NativeVideoDownloadTask task = new NativeVideoDownloadTask(
                 id.trim(),
-                (title != null && !title.trim().isEmpty()) ? title.trim() : "Movie Portal Video",
+                (title != null && !title.trim().isEmpty()) ? title.trim() : "Movie Hub Video",
                 primaryUrl.trim(),
                 fallbackUrl != null ? fallbackUrl.trim() : "",
                 targetFile,

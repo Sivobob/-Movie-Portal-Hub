@@ -95,7 +95,7 @@ export default function UpdateNotification() {
               <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-purple-600/30 to-fuchsia-600/20 border border-purple-400/40 p-1.5 shadow-lg shadow-purple-700/30">
                 <img
                   src="/assets/icons/master_icon.png"
-                  alt="Movie Portal"
+                  alt="Movie Hub"
                   className="w-full h-full rounded-xl object-contain bg-black"
                 />
               </div>
@@ -112,7 +112,7 @@ export default function UpdateNotification() {
                 id="movie-portal-update-title"
                 className="text-xl font-black tracking-tight text-white pt-1"
               >
-                Update Movie Portal
+                Update Movie Hub
               </h2>
             </div>
 
@@ -251,7 +251,7 @@ export default function UpdateNotification() {
             )}
 
             <p className="text-[10px] text-center text-neutral-500">
-              Downloads &amp; installs directly inside Movie Portal
+              Downloads &amp; installs directly inside Movie Hub
             </p>
           </div>
         </div>

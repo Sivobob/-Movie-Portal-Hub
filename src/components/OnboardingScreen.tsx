@@ -112,7 +112,7 @@ export default function OnboardingScreen({ onGetStarted }: OnboardingScreenProps
       {/* Top Header / Brand + Slide Progress */}
       <header className="relative z-20 flex items-center justify-between px-6 py-5 pt-[max(1.25rem,env(safe-area-inset-top))]">
         <span className="text-xl font-black tracking-widest text-[#E50914] uppercase">
-          MOVIE BOX
+          MOVIE HUB
         </span>
         <span className="text-xs font-bold text-neutral-200 px-3 py-1 rounded-full bg-white/10 border border-white/15 backdrop-blur-md">
           {currentIndex + 1} / {slides.length}

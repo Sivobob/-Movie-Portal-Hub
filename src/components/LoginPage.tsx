@@ -227,7 +227,7 @@ export default function LoginPage() {
           {/* Brand Heading */}
           <div className="flex flex-col items-center text-center space-y-3">
             <h1 className="text-3xl font-black tracking-widest text-[#E50914] uppercase">
-              MOVIE BOX
+              MOVIE HUB
             </h1>
             <div className="space-y-1">
               <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -613,7 +613,7 @@ export default function LoginPage() {
             {mode === 'signin' && activeTab !== 'email' && (
               <div className="pt-2 border-t border-white/10 text-center">
                 <p className="text-xs text-neutral-400">
-                  New to MOVIE BOX?{' '}
+                  New to MOVIE HUB?{' '}
                   <button
                     type="button"
                     onClick={() => {
@@ -631,7 +631,7 @@ export default function LoginPage() {
 
           {/* Footer Terms */}
           <p className="text-center text-xs text-neutral-500 leading-relaxed px-2">
-            By continuing, you agree to MOVIE BOX{' '}
+            By continuing, you agree to MOVIE HUB{' '}
             <button
               type="button"
               onClick={() => setLegalModal('terms')}
@@ -679,7 +679,7 @@ export default function LoginPage() {
             {legalModal === 'terms' ? (
               <div className="space-y-3 text-xs sm:text-sm text-neutral-300 leading-relaxed">
                 <p>
-                  Welcome to <strong className="text-white">MOVIE BOX</strong>. By creating an account or signing in, you agree to use the service strictly for personal, non-commercial entertainment.
+                  Welcome to <strong className="text-white">MOVIE HUB</strong>. By creating an account or signing in, you agree to use the service strictly for personal, non-commercial entertainment.
                 </p>
                 <p>
                   You are responsible for maintaining the security of your login credentials and any activity associated with your account.
@@ -688,7 +688,7 @@ export default function LoginPage() {
             ) : (
               <div className="space-y-3 text-xs sm:text-sm text-neutral-300 leading-relaxed">
                 <p>
-                  <strong className="text-white">MOVIE BOX</strong> uses Firebase Authentication to verify your identity securely via Google Sign-In or Email &amp; Password.
+                  <strong className="text-white">MOVIE HUB</strong> uses Firebase Authentication to verify your identity securely via Google Sign-In or Email &amp; Password.
                 </p>
                 <p>
                   We store only your essential account details along with your Watchlist, Likes, and App Preferences.

@@ -471,7 +471,7 @@ export default function DownloadsPage() {
             )}
           </div>
 
-          {/* Tabs: MovieBox+ | Local files | Received */}
+          {/* Tabs: Movie Hub | Local files | Received */}
           <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
             <button
               type="button"
@@ -482,7 +482,7 @@ export default function DownloadsPage() {
                   : 'bg-[#22262e] text-neutral-300 hover:bg-[#2a2f39]'
               }`}
             >
-              MovieBox+
+              Movie Hub
             </button>
             <button
               type="button"
