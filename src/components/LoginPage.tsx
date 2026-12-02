@@ -19,8 +19,9 @@ import {
 import { useAuth } from '../context/AuthContext';
 import {
   AndroidSigningFingerprints,
+  AuthSetupType,
   ensureAuthPersistence,
-  mapFirebaseAuthError,
+  mapPhoneAuthError,
 } from '../services/authService';
 import { getFirebaseDiagnosticInfo, auth } from '../firebase';
 import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
@@ -80,9 +81,7 @@ export default function LoginPage() {
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [resetEmailSentTo, setResetEmailSentTo] = useState<string>('');
-  const [setupType, setSetupType] = useState<
-    'unauthorized-domain' | 'operation-not-allowed' | 'popup-blocked' | 'android-sha1' | null
-  >(null);
+  const [setupType, setSetupType] = useState<AuthSetupType | null>(null);
   const [androidFingerprints, setAndroidFingerprints] =
     useState<AndroidSigningFingerprints | null>(null);
   const [copiedText, setCopiedText] = useState<string | null>(null);
@@ -200,41 +199,56 @@ export default function LoginPage() {
         recaptchaManagerRef.current = new PhoneRecaptchaManager();
       }
 
+      let rejectRecaptchaError: ((err: Error) => void) | null = null;
+      const recaptchaAbortPromise = new Promise<never>((_resolve, reject) => {
+        rejectRecaptchaError = reject;
+      });
+      const recaptchaTimeoutId = window.setTimeout(() => {
+        rejectRecaptchaError?.(new Error('Verification timed out. Please tap Send OTP again.'));
+      }, 45000);
+
       const verifier = recaptchaManagerRef.current.createFreshVerifier(
         auth,
         recaptchaContainerRef.current,
-        RecaptchaVerifier
+        RecaptchaVerifier,
+        {
+          onError: () => {
+            rejectRecaptchaError?.(
+              Object.assign(new Error('reCAPTCHA verification failed. Please tap Send OTP again.'), {
+                code: 'auth/captcha-check-failed',
+              })
+            );
+          },
+        }
       );
 
-      const confirmation = await signInWithPhoneNumber(auth, formattedPhone, verifier);
+      let confirmation: ConfirmationResult;
+      try {
+        confirmation = await Promise.race([
+          signInWithPhoneNumber(auth, formattedPhone, verifier),
+          recaptchaAbortPromise,
+        ]);
+      } finally {
+        window.clearTimeout(recaptchaTimeoutId);
+      }
+
       confirmationResultRef.current = confirmation;
       setOtpCode('');
       setOtpSent(true);
       setResendCountdown(60);
     } catch (err: any) {
       clearRecaptcha();
-      const code = String(err?.code || '');
-      const rawMsg = String(err?.message || '');
-      if (code === 'auth/invalid-phone-number' || code === 'auth/missing-phone-number') {
-        setErrorMsg('Invalid mobile number format. Please check and try again.');
-      } else if (code === 'auth/quota-exceeded' || code === 'auth/too-many-requests') {
-        setErrorMsg('Too many OTP requests. Please wait a bit before trying again.');
-      } else if (code === 'auth/captcha-check-failed' || code === 'auth/missing-client-identifier') {
-        setErrorMsg('Security verification failed. Please tap Send OTP again.');
-      } else if (code === 'auth/operation-not-allowed') {
-        setErrorMsg(
-          `Phone authentication is not enabled on Firebase project "${staticDiag.projectId}".`
-        );
-        setSetupType('operation-not-allowed');
-      } else if (code === 'auth/unauthorized-domain') {
-        const mapped = mapFirebaseAuthError(err);
-        setErrorMsg(mapped.message);
-        setSetupType('unauthorized-domain');
-      } else if (/already been rendered/i.test(rawMsg)) {
-        setErrorMsg('Verification widget was reset. Please tap Send OTP again.');
-      } else {
-        const mapped = mapFirebaseAuthError(err);
-        setErrorMsg(mapped.message || 'Could not send OTP. Please try again.');
+      const mapped = mapPhoneAuthError(err);
+      console.warn('[Firebase Phone Auth Send Error]', {
+        projectId: staticDiag.projectId,
+        runtimeOrigin: staticDiag.runtimeOrigin,
+        code: mapped.code,
+        rawMessage: mapped.rawMessage,
+        setupType: mapped.setupType || null,
+      });
+      setErrorMsg(mapped.message || 'Could not send OTP. Please try again.');
+      if (mapped.setupType) {
+        setSetupType(mapped.setupType);
       }
     } finally {
       phoneSendInFlightRef.current = false;
@@ -247,6 +261,7 @@ export default function LoginPage() {
     if (phoneBusy) return;
 
     setErrorMsg(null);
+    setSetupType(null);
     const trimmedOtp = otpCode.trim();
     if (trimmedOtp.length !== 6) {
       setErrorMsg('Please enter the 6-digit OTP code.');
@@ -262,22 +277,26 @@ export default function LoginPage() {
 
     setPhoneBusy(true);
     try {
+      await ensureAuthPersistence();
       await confirmationResultRef.current.confirm(trimmedOtp);
       confirmationResultRef.current = null;
       clearRecaptcha();
       navigate(returnTo, { replace: true });
     } catch (err: any) {
-      const code = String(err?.code || '');
-      if (code === 'auth/invalid-verification-code') {
-        setErrorMsg('Incorrect OTP code. Please check the SMS and try again.');
-      } else if (code === 'auth/code-expired') {
+      const mapped = mapPhoneAuthError(err);
+      console.warn('[Firebase Phone Auth Verify Error]', {
+        projectId: staticDiag.projectId,
+        code: mapped.code,
+        rawMessage: mapped.rawMessage,
+      });
+      if (mapped.codeExpired) {
         setOtpSent(false);
         confirmationResultRef.current = null;
         clearRecaptcha();
-        setErrorMsg('This OTP has expired. Please request a new OTP.');
-      } else {
-        const mapped = mapFirebaseAuthError(err);
-        setErrorMsg(mapped.message || 'Verification failed. Please try again.');
+      }
+      setErrorMsg(mapped.message || 'Verification failed. Please try again.');
+      if (mapped.setupType) {
+        setSetupType(mapped.setupType);
       }
     } finally {
       setPhoneBusy(false);
@@ -520,11 +539,34 @@ export default function LoginPage() {
                   <div className="bg-black/50 border border-white/10 rounded-xl p-2.5">
                     <p className="text-[11px] text-neutral-300 leading-relaxed">
                       In Firebase project{' '}
-                      <code className="text-amber-300 font-semibold">{staticDiag.projectId}</code>, enable the sign-in provider under{' '}
+                      <code className="text-amber-300 font-semibold">{staticDiag.projectId}</code>, verify the sign-in provider under{' '}
                       <span className="text-white font-semibold">
                         Firebase Console &rarr; Authentication &rarr; Sign-in method
                       </span>
                       .
+                    </p>
+                  </div>
+                )}
+
+                {setupType === 'sms-region-policy' && (
+                  <div className="bg-black/50 border border-white/10 rounded-xl p-2.5">
+                    <p className="text-[11px] text-neutral-300 leading-relaxed">
+                      Phone sign-in is enabled on{' '}
+                      <code className="text-amber-300 font-semibold">{staticDiag.projectId}</code>, but SMS delivery for India (+91) is restricted. Open{' '}
+                      <span className="text-white font-semibold">
+                        Firebase Console &rarr; Authentication &rarr; Settings &rarr; SMS region policy
+                      </span>{' '}
+                      and allow India (+91).
+                    </p>
+                  </div>
+                )}
+
+                {(setupType === 'sms-quota' || setupType === 'billing-not-enabled') && (
+                  <div className="bg-black/50 border border-white/10 rounded-xl p-2.5">
+                    <p className="text-[11px] text-neutral-300 leading-relaxed">
+                      {setupType === 'sms-quota'
+                        ? `Daily SMS verification quota has been reached on Firebase project ${staticDiag.projectId}. Wait for daily quota reset or use a whitelisted test number.`
+                        : `Live SMS dispatch requires Blaze SMS billing/quota configuration on Firebase project ${staticDiag.projectId}.`}
                     </p>
                   </div>
                 )}
