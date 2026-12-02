@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import Hls from 'hls.js';
 import TVCastModal from './TVCastModal';
+import MovieHubIntro from './MovieHubIntro';
 import {
   Play,
   Pause,
@@ -219,6 +220,10 @@ export default function VideoPlayerModal({
   const recordedViewMovieIdRef = useRef<string | null>(null);
 
   // Playback state
+  const [showIntro, setShowIntro] = useState(true);
+  const showIntroRef = useRef(true);
+  showIntroRef.current = showIntro;
+  const currentMediaSessionIdRef = useRef<string>('');
   const [isPlaying, setIsPlaying] = useState(false);
   const isPlayingRef = useRef(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -435,6 +440,24 @@ export default function VideoPlayerModal({
     setActiveStreamUrl(videoUrl);
     setCurrentEpisodeTitle(title);
   }, [videoUrl, title]);
+
+  // Media session key identifies a specific movie or series episode
+  const currentMediaSessionKey = useMemo(() => {
+    const mId = movie?.id || movie?.imdbId || title;
+    return `${mId}_s${activeSeasonIdx}_e${activeEpisodeIdx}`;
+  }, [movie?.id, movie?.imdbId, title, activeSeasonIdx, activeEpisodeIdx]);
+
+  useEffect(() => {
+    if (isOpen) {
+      if (currentMediaSessionIdRef.current !== currentMediaSessionKey) {
+        currentMediaSessionIdRef.current = currentMediaSessionKey;
+        setShowIntro(true);
+      }
+    } else {
+      setShowIntro(false);
+      currentMediaSessionIdRef.current = '';
+    }
+  }, [isOpen, currentMediaSessionKey]);
 
   // Derived Title and Subtitle display
   const seriesOrMovieTitle = isSeries ? (targetMovie.title || title.split(' - ')[0]) : title.replace(/\s*\(Official Trailer\)/i, '');
@@ -1659,7 +1682,18 @@ export default function VideoPlayerModal({
     Capacitor.isNativePlatform() &&
     typeof (window as any).AndroidPlayerBridge?.isExoSupported === 'function' &&
     Boolean((window as any).AndroidPlayerBridge.isExoSupported());
-  const exoModeActive = Boolean(isOpen && !isYouTube && canUseNativeExo && playableUrl && fallbackStage !== 'level4_error');
+  const exoModeActive = Boolean(isOpen && !showIntro && !isYouTube && canUseNativeExo && playableUrl && fallbackStage !== 'level4_error');
+
+  const handleIntroComplete = useCallback(() => {
+    setShowIntro(false);
+    if (videoRef.current && !canUseNativeExo) {
+      if (!wasMutedByAutoplayRef.current) {
+        videoRef.current.muted = false;
+        setIsAutoplayMuted(false);
+      }
+      videoRef.current.play().catch(() => {});
+    }
+  }, [canUseNativeExo]);
 
   // Sync transparent WebView flag for ExoPlayer surface behind controls
   useEffect(() => {
@@ -2274,6 +2308,11 @@ export default function VideoPlayerModal({
 
     const startHtml5Playback = () => {
       if (cancelled || isPlayInFlight || autoplayBlockedRef.current || !video.paused) return;
+      if (showIntroRef.current) {
+        // Pre-buffer in background without audio while the cinematic intro plays
+        video.muted = true;
+        return;
+      }
       isPlayInFlight = true;
 
       // On iOS Safari/WebKit, async preflight fetch expires the tap gesture token, so start muted cleanly
@@ -4818,6 +4857,17 @@ export default function VideoPlayerModal({
               </button>
             </div>
           </div>
+        )}
+
+        {/* Premium Cinematic Movie Hub Intro Animation */}
+        {showIntro && (
+          <MovieHubIntro
+            onComplete={handleIntroComplete}
+            title={seriesOrMovieTitle}
+            isSeries={Boolean(isSeries)}
+            seasonNumber={currentSeason?.seasonNumber || activeSeasonIdx + 1}
+            episodeLabel={currentEpisode ? getEpisodeDisplayLabel(currentEpisode, activeEpisodeIdx, true) : undefined}
+          />
         )}
       </div>
     </div>
