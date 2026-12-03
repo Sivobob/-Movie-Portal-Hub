@@ -254,9 +254,9 @@ export default function AdminDashboard() {
   const [channelInviteInput, setChannelInviteInput] = useState(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('movie_portal_telegram_channel') || '';
-      if (saved && !saved.includes('QSL_3k54YfBjMjE1') && !saved.includes('s2Qki5-sfnVjZTI1')) return saved;
+      if (saved && !saved.includes('QSL_3k54YfBjMjE1') && !saved.includes('s2Qki5-sfnVjZTI1') && !saved.includes('P5UeGT1Y') && !saved.includes('uh9j_me2MdY5YjRl')) return saved;
     }
-    return 'https://t.me/+P5UeGT1YlQ9lOGZl';
+    return 'https://t.me/+ZxL_yMN6Dwk0ZTNl';
   });
   const [adminVisibleLimit, setAdminVisibleLimit] = useState<number>(100);
   const [connectingChannel, setConnectingChannel] = useState(false);
@@ -3030,6 +3030,7 @@ export default function AdminDashboard() {
         }
       }
       clearAllMoviesLocally();
+      await authFetch('/api/movies/delete-all', { method: 'POST' }).catch(() => {});
       broadcastMoviesUpdated();
       setMovies([]);
       setSelectedMovieIds([]);
@@ -3389,27 +3390,54 @@ export default function AdminDashboard() {
                 </span>
               </div>
 
-              {Array.isArray(telegramStatus?.cachedChannels) && telegramStatus.cachedChannels.length > 0 && (
+              {/* Active Channel Badge */}
+              <div className="mt-2 bg-neutral-950 border border-emerald-800/80 rounded-lg p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="text-sm font-black text-white">Provider DB</span>
+                    <span className="text-[10px] bg-emerald-950 text-emerald-400 border border-emerald-800 px-2 py-0.5 rounded font-mono font-bold">
+                      Active Channel
+                    </span>
+                  </div>
+                  <a
+                    href="https://t.me/+ZxL_yMN6Dwk0ZTNl"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[11px] text-yellow-400 hover:underline font-mono flex items-center gap-1"
+                  >
+                    <span>t.me/+ZxL_yMN6Dwk0ZTNl</span>
+                    <span>↗</span>
+                  </a>
+                </div>
+                <div className="text-[11px] text-gray-400 flex items-center justify-between flex-wrap gap-1 font-mono">
+                  <span>Numeric ID: <strong className="text-gray-200">2880915492</strong> (-1002880915492)</span>
+                  <span>Latest: <strong className="text-yellow-400 font-bold">#1005914</strong> • 2 Lakh+ Videos</span>
+                </div>
+              </div>
+
+              {Array.isArray(telegramStatus?.cachedChannels) &&
+                telegramStatus.cachedChannels.filter(
+                  (ch: any) => ch?.title && ch.title !== 'Provider DB' && !String(ch.id).startsWith('priv-')
+                ).length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {telegramStatus.cachedChannels
-                    .filter((ch: any) => ch?.title && !String(ch.id).startsWith('priv-') && !String(ch.id).startsWith('inv-'))
+                    .filter((ch: any) => ch?.title && ch.title !== 'Provider DB' && !String(ch.id).startsWith('priv-'))
                     .map((ch: any) => (
                       <span
                         key={ch.id}
-                        className="inline-flex items-center gap-1.5 text-[10px] bg-neutral-950 border border-emerald-800/40 text-emerald-300 px-2 py-0.5 rounded-md max-w-full"
+                        className="inline-flex items-center gap-1.5 text-[10px] bg-neutral-950 border border-neutral-800 text-gray-300 px-2 py-0.5 rounded-md max-w-full"
                         title={ch.title}
                       >
                         <span className="truncate">✓ {ch.title}</span>
-                        {String(ch.id) !== '4498557265' && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveChannel(String(ch.id), ch.title)}
-                            className="text-red-400 hover:text-red-300 font-bold leading-none cursor-pointer"
-                            title="Remove channel"
-                          >
-                            ×
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveChannel(String(ch.id), ch.title)}
+                          className="text-red-400 hover:text-red-300 font-bold leading-none cursor-pointer"
+                          title="Remove channel"
+                        >
+                          ×
+                        </button>
                       </span>
                     ))}
                 </div>

@@ -54,7 +54,7 @@ import {
   searchWikipediaFilmSuggestions,
 } from '../utils/wikipediaMetadata';
 
-const DEFAULT_CHANNEL_ID = '4451036277';
+const DEFAULT_CHANNEL_ID = '2880915492';
 const FLOOR_START_MSG_ID = 4123;
 const PROBE_WINDOW_SIZE = 50;
 const MAX_PAGES_PER_PASS = 4;

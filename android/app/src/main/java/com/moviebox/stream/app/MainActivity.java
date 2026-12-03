@@ -17,6 +17,10 @@ import android.content.pm.SigningInfo;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,6 +29,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -182,7 +187,11 @@ public class MainActivity extends BridgeActivity {
     private volatile AlertDialog nativeUpdateDialog = null;
     private volatile String cachedNativeUpdatePayloadJson = "";
     private volatile String lastPromptedNativeVersion = "";
+    private static final String SYNC_LOG_TAG = "MovieHubSync";
+    private ConnectivityManager.NetworkCallback syncNetworkCallback = null;
     private static final String[] LIVE_WEB_CANDIDATES = new String[] {
+        "https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app",
+        "https://ais-dev-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app",
         "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app",
         "https://ais-dev-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app",
         "https://ais-pre-v5uj5rxvcqhxjfo7x5ccyr-835315626292.asia-northeast1.run.app",
@@ -271,6 +280,8 @@ public class MainActivity extends BridgeActivity {
     private volatile String exoSubtitleTracksJson = "[]";
     private volatile String exoActiveCueText = "";
     private volatile int exoResizeMode = 0; // 0 = fit, 4 = zoom/cover, 3 = stretch/fill
+    private volatile int exoViewportTopPx = 0;
+    private volatile int exoViewportHeightPx = -1; // -1 = full parent MATCH_PARENT
     private volatile String currentExoMediaUrl = "";
     private volatile int exoAutoReconnectAttempts = 0;
     private volatile double pendingExoSeekAfterReadySec = 0.0;
@@ -374,6 +385,7 @@ public class MainActivity extends BridgeActivity {
         mainHandler.postDelayed(this::requestPostNotificationsPermissionIfNeeded, 1200);
         ReleaseNotificationHelper.scheduleBackgroundWorker(this);
         notificationExecutor.execute(() -> ReleaseNotificationHelper.syncAndNotifyLatestReleases(getApplicationContext()));
+        registerNetworkSyncCallback();
         syncLiveWebAppIfAvailable(true);
         checkNativeAppUpdateAsync(true);
     }
@@ -693,6 +705,15 @@ public class MainActivity extends BridgeActivity {
             try { nativeUpdateDialog.dismiss(); } catch (Exception ignored) {}
         }
         try {
+            if (syncNetworkCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    cm.unregisterNetworkCallback(syncNetworkCallback);
+                }
+                syncNetworkCallback = null;
+            }
+        } catch (Exception ignored) {}
+        try {
             liveSyncExecutor.shutdownNow();
         } catch (Exception ignored) {}
         super.onDestroy();
@@ -757,6 +778,7 @@ public class MainActivity extends BridgeActivity {
                 settings.setAllowUniversalAccessFromFileURLs(true);
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                settings.setCacheMode(WebSettings.LOAD_DEFAULT);
 
                 // Auto-fit to mobile phone display screen size and avoid distortion
                 settings.setUseWideViewPort(true);
@@ -843,7 +865,7 @@ public class MainActivity extends BridgeActivity {
                 return pInfo.versionName.trim();
             }
         } catch (Exception ignored) {}
-        return "3.5.329";
+        return "3.5.355";
     }
 
     private int compareVersionStrings(String verA, String verB) {
@@ -985,6 +1007,22 @@ public class MainActivity extends BridgeActivity {
                     boolean forceOta = healthJson.optBoolean("forceOta", false);
                     final String targetOrigin = baseUrl;
                     ReleaseNotificationHelper.saveBackendBaseUrl(getApplicationContext(), targetOrigin);
+                    Log.i(SYNC_LOG_TAG, "Resolved healthy remote backend=" + targetOrigin
+                        + " serverVersion=" + serverVersion
+                        + " installedVersion=" + installedVersion
+                        + " firebaseProject=movie-portal-apk db=(default)");
+
+                    runOnUiThread(() -> {
+                        try {
+                            if (getBridge() != null && getBridge().getWebView() != null) {
+                                String quoted = JSONObject.quote(targetOrigin);
+                                getBridge().getWebView().evaluateJavascript(
+                                    "window.dispatchEvent(new CustomEvent('movie_portal_backend_resolved',{detail:" + quoted + "}));",
+                                    null
+                                );
+                            }
+                        } catch (Exception ignored) {}
+                    });
 
                     // Only override the APK's bundled local UI if a strictly newer server version is published OTA
                     boolean serverIsStrictlyNewer =
@@ -1020,11 +1058,43 @@ public class MainActivity extends BridgeActivity {
                     });
                     break;
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.w(SYNC_LOG_TAG, "syncLiveWebAppIfAvailable error: " + e.getMessage());
             } finally {
                 liveSyncInFlight = false;
             }
         });
+    }
+
+    private void registerNetworkSyncCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP || syncNetworkCallback != null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            syncNetworkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    Log.i(SYNC_LOG_TAG, "Network restored — triggering live catalog & backend sync");
+                    syncLiveWebAppIfAvailable(true);
+                    mainHandler.postDelayed(() -> {
+                        try {
+                            if (getBridge() != null && getBridge().getWebView() != null) {
+                                getBridge().getWebView().evaluateJavascript(
+                                    "window.dispatchEvent(new CustomEvent('movie_portal_network_restored'));window.dispatchEvent(new CustomEvent('movie_portal_resume_sync'));",
+                                    null
+                                );
+                            }
+                        } catch (Exception ignored) {}
+                    }, 350);
+                }
+            };
+            NetworkRequest req = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+            cm.registerNetworkCallback(req, syncNetworkCallback);
+        } catch (Exception e) {
+            Log.w(SYNC_LOG_TAG, "registerNetworkSyncCallback notice: " + e.getMessage());
+        }
     }
 
     private long getInstalledAppVersionCodeSafe() {
@@ -1036,7 +1106,7 @@ public class MainActivity extends BridgeActivity {
                     : (long) pInfo.versionCode;
             }
         } catch (Exception ignored) {}
-        return 35328L;
+        return 35355L;
     }
 
     private long parseFirestoreLong(JSONObject fields, String key, long fallbackVal) {
@@ -1570,13 +1640,45 @@ public class MainActivity extends BridgeActivity {
             parent.addView(
                 exoContainer,
                 0,
-                new ViewGroup.LayoutParams(
+                new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             );
+            applyExoContainerViewportLayout();
         } catch (Exception e) {
             e.printStackTrace();
+        }
+    }
+
+    private void applyExoContainerViewportLayout() {
+        if (exoContainer == null) return;
+        ViewGroup.LayoutParams rawLp = exoContainer.getLayoutParams();
+        if (!(rawLp instanceof ViewGroup.MarginLayoutParams)) return;
+        ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
+
+        int targetWidth = ViewGroup.LayoutParams.MATCH_PARENT;
+        int targetHeight = ViewGroup.LayoutParams.MATCH_PARENT;
+        int targetTop = 0;
+
+        if (!isPlaybackFullscreen && exoViewportHeightPx > 0) {
+            int wvTop = 0;
+            try {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    wvTop = getBridge().getWebView().getTop();
+                }
+            } catch (Exception ignored) {}
+            targetTop = Math.max(0, wvTop + exoViewportTopPx);
+            targetHeight = Math.max(1, exoViewportHeightPx);
+        }
+
+        if (lp.width != targetWidth || lp.height != targetHeight || lp.topMargin != targetTop) {
+            lp.width = targetWidth;
+            lp.height = targetHeight;
+            lp.topMargin = targetTop;
+            exoContainer.setLayoutParams(lp);
+            exoContainer.requestLayout();
+            exoContainer.post(this::updateExoVideoSurfaceSize);
         }
     }
 
@@ -2290,6 +2392,7 @@ public class MainActivity extends BridgeActivity {
             }
             if (exoContainer != null) {
                 exoContainer.setVisibility(View.VISIBLE);
+                applyExoContainerViewportLayout();
                 exoContainer.post(this::updateExoVideoSurfaceSize);
             }
             if (exoTextureView != null) {
@@ -2428,6 +2531,9 @@ public class MainActivity extends BridgeActivity {
         if (getBridge() != null && getBridge().getWebView() != null) {
             getBridge().getWebView().setBackgroundColor(Color.BLACK);
         }
+        exoViewportTopPx = 0;
+        exoViewportHeightPx = -1;
+        applyExoContainerViewportLayout();
         // Delay hiding container briefly so consecutive episode switches or fallback retries keep SurfaceTexture alive
         if (pendingHideContainerRunnable != null) {
             mainHandler.removeCallbacks(pendingHideContainerRunnable);
@@ -3407,7 +3513,7 @@ public class MainActivity extends BridgeActivity {
                                         if (saved != null && !saved.trim().isEmpty()) {
                                             base = saved.trim();
                                         } else {
-                                            base = "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app";
+                                            base = "https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app";
                                         }
                                     }
                                     if (base.endsWith("/")) {
@@ -4234,6 +4340,9 @@ public class MainActivity extends BridgeActivity {
                         hideCustomFullscreenView();
                     }
                     isPlaybackFullscreen = false;
+                    exoViewportTopPx = 0;
+                    exoViewportHeightPx = -1;
+                    applyExoContainerViewportLayout();
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     try {
                         WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -4251,6 +4360,8 @@ public class MainActivity extends BridgeActivity {
             runOnUiThread(() -> {
                 isPlaybackFullscreen = fullscreen;
                 if (fullscreen) {
+                    exoViewportTopPx = 0;
+                    exoViewportHeightPx = -1;
                     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                     enableImmersiveStickyMode(true);
@@ -4273,6 +4384,7 @@ public class MainActivity extends BridgeActivity {
                     }
                     if (exoContainer != null) {
                         exoContainer.setVisibility(View.VISIBLE);
+                        applyExoContainerViewportLayout();
                         exoContainer.requestLayout();
                     }
                     mainHandler.post(MainActivity.this::updateExoVideoSurfaceSize);
@@ -4753,6 +4865,22 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void exoSetViewportRect(final double topCssPx, final double heightCssPx) {
+            runOnUiThread(() -> {
+                float density = getResources().getDisplayMetrics().density;
+                if (density <= 0f) density = 1f;
+                if (heightCssPx > 0.0) {
+                    exoViewportTopPx = Math.max(0, (int) Math.round(topCssPx * density));
+                    exoViewportHeightPx = Math.max(1, (int) Math.round(heightCssPx * density));
+                } else {
+                    exoViewportTopPx = 0;
+                    exoViewportHeightPx = -1;
+                }
+                applyExoContainerViewportLayout();
+            });
+        }
+
+        @JavascriptInterface
         public String getExoState() {
             return cachedExoStateJson != null ? cachedExoStateJson : "{}";
         }
@@ -4964,6 +5092,11 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void setBackendBaseUrl(final String baseUrl) {
             ReleaseNotificationHelper.saveBackendBaseUrl(getApplicationContext(), baseUrl);
+        }
+
+        @JavascriptInterface
+        public String getSavedBackendBaseUrl() {
+            return ReleaseNotificationHelper.getSavedBackendBaseUrl(getApplicationContext());
         }
 
         @JavascriptInterface

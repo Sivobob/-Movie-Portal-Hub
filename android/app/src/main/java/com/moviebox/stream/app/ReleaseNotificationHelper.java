@@ -45,6 +45,8 @@ public class ReleaseNotificationHelper {
         "https://firestore.googleapis.com/v1/projects/movie-portal-apk/databases/(default)/documents/admins/latest_release_notification";
 
     private static final String[] FALLBACK_BACKEND_URLS = new String[] {
+        "https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app",
+        "https://ais-dev-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app",
         "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app",
         "https://ais-dev-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app",
         "https://ais-pre-v5uj5rxvcqhxjfo7x5ccyr-835315626292.asia-northeast1.run.app",

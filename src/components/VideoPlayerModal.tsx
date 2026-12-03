@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import Hls from 'hls.js';
 import TVCastModal from './TVCastModal';
 import MovieHubIntro from './MovieHubIntro';
+import SeriesEpisodesSection from './SeriesEpisodesSection';
 import {
   Play,
   Pause,
@@ -44,6 +45,7 @@ import {
 } from '../utils/apiConfig';
 import { fetchStreamInfo, formatClockTime, getCachedStreamInfo, parseDurationToSeconds } from '../utils/duration';
 import { isEpisodeNewActive, getEpisodeDisplayLabel } from '../services/movieStorage';
+import { resolveEpisodeDisplayInfo, useSeriesEpisodeMetadata } from '../services/seriesEpisodeMetadata';
 import { normalizePlayerTrackList } from '../utils/videoQuality';
 import { resolveAuthoritativePlaybackDuration, resolveEpisodePlaybackDurationSec, resolveStreamBuildPlan } from '../utils/playerHelpers';
 import { useAuth } from '../context/AuthContext';
@@ -217,6 +219,7 @@ export default function VideoPlayerModal({
   const { user } = useAuth();
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const recordedViewMovieIdRef = useRef<string | null>(null);
 
@@ -225,6 +228,7 @@ export default function VideoPlayerModal({
   const showIntroRef = useRef(true);
   showIntroRef.current = showIntro;
   const currentMediaSessionIdRef = useRef<string>('');
+  const lastIntroMovieKeyRef = useRef<string>('');
   const triggerHtml5StartRef = useRef<(() => void) | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const isPlayingRef = useRef(false);
@@ -443,23 +447,26 @@ export default function VideoPlayerModal({
     setCurrentEpisodeTitle(title);
   }, [videoUrl, title]);
 
-  // Media session key identifies a specific movie or series episode (never changes on pause/resume/seek/metadata enrich)
-  const currentMediaSessionKey = useMemo(() => {
-    const mId = movie?.id || movie?.imdbId || movie?.title || title;
-    return `${mId}_s${activeSeasonIdx}_e${activeEpisodeIdx}`;
-  }, [movie?.id, movie?.imdbId, movie?.title, title, activeSeasonIdx, activeEpisodeIdx]);
+  // Parent movie/series key for intro playback: play MovieHubIntro only when opening or switching titles,
+  // NEVER re-trigger when switching episodes within the same series so clicked episodes start immediately.
+  const parentMediaKey = useMemo(() => {
+    const rawKey = movie?.id || movie?.imdbId || movie?.title || title;
+    return String(rawKey || '').trim();
+  }, [movie?.id, movie?.imdbId, movie?.title, title]);
 
   useEffect(() => {
     if (isOpen) {
-      if (currentMediaSessionIdRef.current !== currentMediaSessionKey) {
-        currentMediaSessionIdRef.current = currentMediaSessionKey;
+      if (lastIntroMovieKeyRef.current !== parentMediaKey) {
+        lastIntroMovieKeyRef.current = parentMediaKey;
         setShowIntro(true);
       }
+      currentMediaSessionIdRef.current = `${parentMediaKey}_s${activeSeasonIdx}_e${activeEpisodeIdx}`;
     } else {
       setShowIntro(false);
+      lastIntroMovieKeyRef.current = '';
       currentMediaSessionIdRef.current = '';
     }
-  }, [isOpen, currentMediaSessionKey]);
+  }, [isOpen, parentMediaKey, activeSeasonIdx, activeEpisodeIdx]);
 
   // Derived Title and Subtitle display
   const seriesOrMovieTitle = isSeries ? (targetMovie.title || title.split(' - ')[0]) : title.replace(/\s*\(Official Trailer\)/i, '');
@@ -1686,6 +1693,41 @@ export default function VideoPlayerModal({
     typeof (window as any).AndroidPlayerBridge?.isExoSupported === 'function' &&
     Boolean((window as any).AndroidPlayerBridge.isExoSupported());
   const exoModeActive = Boolean(isOpen && !showIntro && !isYouTube && canUseNativeExo && playableUrl && fallbackStage !== 'level4_error');
+  const hasNativeExoViewportRectApi =
+    typeof window !== 'undefined' &&
+    typeof (window as any).AndroidPlayerBridge?.exoSetViewportRect === 'function';
+  const isDockedSeriesLayout = Boolean(
+    isOpen &&
+      isSeries &&
+      !isFullscreen &&
+      !showIntro &&
+      (!canUseNativeExo || hasNativeExoViewportRectApi)
+  );
+
+  // Enrich active episode title & thumbnails for the series details header below player
+  const { episodeMeta: seriesMetaCollection } = useSeriesEpisodeMetadata(
+    targetMovie,
+    isOpen && isSeries
+  );
+
+  const activeEpisodeDisplay = useMemo(() => {
+    if (!isSeries || !currentEpisode) {
+      return {
+        episodeCodeLabel: '',
+        title: currentEpisodeTitle,
+        thumbnailUrl: '',
+        fallbackBackdropUrl: String(targetMovie?.backdropUrl || targetMovie?.posterUrl || posterUrl || ''),
+      };
+    }
+    return resolveEpisodeDisplayInfo({
+      movie: targetMovie,
+      seasonsList,
+      seasonIndex: activeSeasonIdx,
+      episodeIndex: activeEpisodeIdx,
+      episode: currentEpisode,
+      metaCollection: seriesMetaCollection,
+    });
+  }, [isSeries, currentEpisode, currentEpisodeTitle, targetMovie, posterUrl, seasonsList, activeSeasonIdx, activeEpisodeIdx, seriesMetaCollection]);
 
   const handleIntroComplete = useCallback(() => {
     showIntroRef.current = false;
@@ -1717,6 +1759,67 @@ export default function VideoPlayerModal({
       document.documentElement.removeAttribute('data-exo-active');
     };
   }, [exoModeActive, error]);
+
+  // Keep native Android ExoPlayer surface strictly matched to the top 16:9 viewport box
+  // when browsing series episodes below the player, and restore full screen on fullscreen/exit.
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? (window as any).AndroidPlayerBridge : null;
+    if (!canUseNativeExo || typeof bridge?.exoSetViewportRect !== 'function') return;
+
+    if (!exoModeActive || !isDockedSeriesLayout) {
+      try {
+        bridge.exoSetViewportRect(0, -1);
+      } catch {}
+      return;
+    }
+
+    let rafId = 0;
+    let lastTop = -1;
+    let lastHeight = -1;
+
+    const syncViewportRect = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const topPx = Math.max(0, Math.round(rect.top));
+      const heightPx = Math.round(rect.height);
+      if (heightPx > 24 && (topPx !== lastTop || heightPx !== lastHeight)) {
+        lastTop = topPx;
+        lastHeight = heightPx;
+        try {
+          bridge.exoSetViewportRect(topPx, heightPx);
+        } catch {}
+      }
+    };
+
+    const scheduleSync = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncViewportRect);
+    };
+
+    scheduleSync();
+    const timer = setTimeout(syncViewportRect, 120);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      ro = new ResizeObserver(scheduleSync);
+      ro.observe(containerRef.current);
+    }
+    const scroller = scrollContainerRef.current;
+    scroller?.addEventListener('scroll', scheduleSync, { passive: true });
+    window.addEventListener('resize', scheduleSync);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      clearTimeout(timer);
+      ro?.disconnect();
+      scroller?.removeEventListener('scroll', scheduleSync);
+      window.removeEventListener('resize', scheduleSync);
+      try {
+        bridge.exoSetViewportRect(0, -1);
+      } catch {}
+    };
+  }, [canUseNativeExo, exoModeActive, isDockedSeriesLayout, isFullscreen, showIntro]);
 
   // Native Android Media3 ExoPlayer lifecycle, 4-level fallback ladder & watchdogs
   useEffect(() => {
@@ -3412,10 +3515,10 @@ export default function VideoPlayerModal({
           preserveTimeAfterFs();
         })
         .catch(() => {
+          setIsFullscreen(true);
           if (Capacitor.isNativePlatform()) {
             try {
               (window as any).AndroidPlayerBridge?.setPlaybackFullscreen?.(true);
-              setIsFullscreen(true);
             } catch {}
           } else if (vid && typeof (vid as any).webkitEnterFullscreen === 'function') {
             try {
@@ -3445,10 +3548,10 @@ export default function VideoPlayerModal({
           preserveTimeAfterFs();
         })
         .catch(() => {
+          setIsFullscreen(false);
           if (Capacitor.isNativePlatform()) {
             try {
               (window as any).AndroidPlayerBridge?.setPlaybackFullscreen?.(false);
-              setIsFullscreen(false);
             } catch {}
           }
         });
@@ -3684,76 +3787,178 @@ export default function VideoPlayerModal({
 
 
 
-  // Real Season Selection (Shows only actually uploaded seasons)
-  const handleSelectSeason = (sIdx: number) => {
+  // Real Season & Episode Selection (Plays any chosen season/episode immediately)
+  const handleSelectSeriesEpisode = (sIdx: number, eIdx: number) => {
+    const targetSeason = seasonsList[sIdx];
+    const targetEpisodes = Array.isArray(targetSeason?.episodes) ? targetSeason.episodes : [];
+    if (targetEpisodes.length === 0) return;
+
+    const safeEIdx = Math.max(0, Math.min(eIdx, targetEpisodes.length - 1));
+    const ep = targetEpisodes[safeEIdx];
+    if (!ep) return;
+
     abortLocalBridgeStreams();
     resetAutoHideTimer();
     setShowSeasonDropdown(false);
-    isInitialOpenStreamRef.current = false;
-    hasExplicitInitialTimeRef.current = false;
-    qualityResumeTargetRef.current = null;
-    setActiveSeasonIdx(sIdx);
-
-    const targetSeason = seasonsList[sIdx];
-    const targetEpisodes = targetSeason?.episodes || [];
-    if (targetEpisodes.length > 0) {
-      const firstEp = targetEpisodes[0];
-      setActiveEpisodeIdx(0);
-      if (firstEp.streamUrl) {
-        setActiveStreamUrl(firstEp.streamUrl);
-        const sLabel = String(targetSeason.seasonNumber).padStart(2, '0');
-        const eLabel = getEpisodeDisplayLabel(firstEp, 0, true);
-        setCurrentEpisodeTitle(`${seriesOrMovieTitle} - S${sLabel}E${eLabel}: ${firstEp.title}`);
-        if (onEpisodeChange) onEpisodeChange(sIdx, 0);
-      }
-    }
-  };
-
-  // Real Episode Selection (Plays that exact episode immediately)
-  const handleSelectEpisode = (eIdx: number) => {
-    abortLocalBridgeStreams();
-    resetAutoHideTimer();
     setShowEpisodeDropdown(false);
     isInitialOpenStreamRef.current = false;
     hasExplicitInitialTimeRef.current = false;
     qualityResumeTargetRef.current = null;
-    setActiveEpisodeIdx(eIdx);
+    setActiveSeasonIdx(sIdx);
+    setActiveEpisodeIdx(safeEIdx);
 
-    const ep = episodesList[eIdx];
-    if (ep && ep.streamUrl) {
+    if (ep.streamUrl) {
       setActiveStreamUrl(ep.streamUrl);
-      const sLabel = String(currentSeason?.seasonNumber || activeSeasonIdx + 1).padStart(2, '0');
-      const eLabel = getEpisodeDisplayLabel(ep, eIdx, true);
-      setCurrentEpisodeTitle(`${seriesOrMovieTitle} - S${sLabel}E${eLabel}: ${ep.title}`);
-      if (onEpisodeChange) onEpisodeChange(activeSeasonIdx, eIdx);
+      const sNum = Number(targetSeason?.seasonNumber) || (sIdx + 1);
+      const sLabel = String(sNum).padStart(2, '0');
+      const eLabel = getEpisodeDisplayLabel(ep, safeEIdx, true);
+      setCurrentEpisodeTitle(`${seriesOrMovieTitle} - S${sLabel}E${eLabel}: ${ep.title || `Episode ${safeEIdx + 1}`}`);
+      onEpisodeChange?.(sIdx, safeEIdx);
     }
+  };
+
+  // Real Season Selection (Jumps to first episode of selected season)
+  const handleSelectSeason = (sIdx: number) => {
+    handleSelectSeriesEpisode(sIdx, 0);
+  };
+
+  // Real Episode Selection within active season
+  const handleSelectEpisode = (eIdx: number) => {
+    handleSelectSeriesEpisode(activeSeasonIdx, eIdx);
   };
 
   // Format Time into hh:mm:ss (e.g. 02:00:00 with proper zero padding)
   const formatTime = formatClockTime;
 
+  const detailsBackdropUrl = String(
+    targetMovie?.backdropUrl || targetMovie?.posterUrl || posterUrl || ''
+  ).trim();
+
   const modalMarkup = (
-    <div className={`fixed inset-0 z-[100] ${exoModeActive ? 'bg-transparent' : 'bg-black'} flex flex-col justify-between select-none overflow-hidden`}>
+    <div
+      ref={scrollContainerRef}
+      className={
+        isDockedSeriesLayout
+          ? `fixed inset-0 z-[100] ${exoModeActive ? 'bg-transparent' : 'bg-black'} overflow-y-auto overscroll-y-contain touch-pan-y select-none`
+          : `fixed inset-0 z-[100] ${exoModeActive ? 'bg-transparent' : 'bg-black'} flex flex-col justify-between select-none overflow-hidden`
+      }
+    >
+      {/* TV Cast Modal rendered at root viewport level */}
+      <TVCastModal
+        isOpen={showTVCastModal}
+        onClose={() => setShowTVCastModal(false)}
+        title={currentEpisodeTitle}
+        videoUrl={playableUrl || activeStreamUrl}
+        poster={posterUrl || movie?.posterUrl || ''}
+        currentTime={currentTime}
+        onCastConnected={() => {
+          if (exoModeActive) {
+            (window as any).AndroidPlayerBridge?.exoPause?.();
+          } else if (videoRef.current && !videoRef.current.paused) {
+            videoRef.current.pause();
+          }
+        }}
+      />
+
+      {/* Help Dialog Modal rendered at root viewport level */}
+      {showHelpModal && (
+        <div
+          className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => setShowHelpModal(false)}
+        >
+          <div
+            className="bg-neutral-900 border border-neutral-800 rounded-3xl max-w-sm w-full p-5 sm:p-6 text-white shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
+              <div className="flex items-center gap-2">
+                <HelpCircle size={20} className="text-emerald-400" />
+                <h3 className="font-bold text-sm tracking-wide text-white">Player Help & Controls</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="p-1 rounded-full text-gray-400 hover:text-white hover:bg-neutral-800 transition-colors cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs text-neutral-300 leading-relaxed">
+              <div className="flex items-start gap-2.5">
+                <Unlock size={16} className="text-emerald-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-white block">Tap to Lock:</strong>
+                  Locks the screen controls so accidental taps don&apos;t interrupt your watch.
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <Rewind10Icon className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-white block">10-Second Skip:</strong>
+                  Tap the circular (10) buttons to jump backward or forward 10 seconds.
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <Maximize size={16} className="text-emerald-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-white block">Screen Badi (Fullscreen):</strong>
+                  Tap Fullscreen or Fit to maximize the video to fill your device screen completely.
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <PlayerFitIcon className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-white block">Fit Screen:</strong>
+                  Toggle between Fit (contain), Fill (full screen without borders), and Stretch.
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <PlayerLanguageIcon className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-white block">Language:</strong>
+                  Select Audio languages and turn Subtitles on or off.
+                </div>
+              </div>
+
+              {isSeries && (
+                <div className="flex items-start gap-2.5">
+                  <ChevronDown size={16} className="text-emerald-400 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="text-white block">Seasons & Episodes:</strong>
+                    Scroll below the player to browse seasons and switch episodes with a tap, or use top selectors.
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowHelpModal(false)}
+              className="w-full bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs py-2.5 rounded-xl uppercase tracking-wider cursor-pointer transition-colors shadow"
+            >
+              Got It
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         ref={containerRef}
-        className={`relative w-full h-full ${exoModeActive ? 'bg-transparent' : 'bg-black'} flex items-center justify-center overflow-hidden`}
+        className={
+          isDockedSeriesLayout
+            ? `w-full aspect-video max-h-[72dvh] ${
+                exoModeActive
+                  ? 'sticky top-0 z-30 bg-transparent'
+                  : 'relative max-md:[@media(min-height:520px)]:sticky max-md:[@media(min-height:520px)]:top-0 max-md:[@media(min-height:520px)]:z-30 bg-black'
+              } flex items-center justify-center overflow-hidden shrink-0`
+            : `relative w-full h-full ${exoModeActive ? 'bg-transparent' : 'bg-black'} flex items-center justify-center overflow-hidden`
+        }
       >
-        {/* TV Cast Modal */}
-        <TVCastModal
-          isOpen={showTVCastModal}
-          onClose={() => setShowTVCastModal(false)}
-          title={currentEpisodeTitle}
-          videoUrl={playableUrl || activeStreamUrl}
-          poster={posterUrl || movie?.posterUrl || ''}
-          currentTime={currentTime}
-          onCastConnected={() => {
-            if (exoModeActive) {
-              (window as any).AndroidPlayerBridge?.exoPause?.();
-            } else if (videoRef.current && !videoRef.current.paused) {
-              videoRef.current.pause();
-            }
-          }}
-        />
 
         {/* Video Screen Viewport */}
         <div
@@ -3975,7 +4180,7 @@ export default function VideoPlayerModal({
         {/* Left Side: Tap to Lock / Tap to Unlock matching screenshot */}
         <div
           onClick={(e) => { e.stopPropagation(); }}
-          className="absolute left-4 sm:left-8 top-1/2 -translate-y-1/2 z-40 pointer-events-auto"
+          className={`absolute ${isDockedSeriesLayout ? 'left-3 sm:left-8' : 'left-4 sm:left-8'} top-1/2 -translate-y-1/2 z-40 pointer-events-auto`}
         >
           {isLocked ? (
             showLockPrompt && (
@@ -4002,10 +4207,10 @@ export default function VideoPlayerModal({
                   setShowLockPrompt(false);
                   hideControlsNow();
                 }}
-                className="flex items-center gap-2 text-white/90 hover:text-white transition-colors cursor-pointer active:scale-95 drop-shadow-lg"
+                className="flex items-center gap-1.5 sm:gap-2 text-white/90 hover:text-white transition-colors cursor-pointer active:scale-95 drop-shadow-lg"
               >
-                <Unlock size={20} className="stroke-[2.2]" />
-                <span className="text-xs sm:text-sm font-semibold tracking-wide drop-shadow">Tap to Lock</span>
+                <Unlock size={isDockedSeriesLayout ? 17 : 20} className="stroke-[2.2]" />
+                <span className={`${isDockedSeriesLayout ? 'hidden sm:inline' : ''} text-xs sm:text-sm font-semibold tracking-wide drop-shadow`}>Tap to Lock</span>
               </button>
             )
           )}
@@ -4013,7 +4218,9 @@ export default function VideoPlayerModal({
 
         {/* TOP BAR OVERLAY matching screenshot */}
         <div
-          className={`absolute top-0 left-0 w-full bg-gradient-to-b from-black/90 via-black/50 to-transparent p-3 sm:p-6 pt-[max(0.75rem,env(safe-area-inset-top))] flex items-center justify-between gap-2 z-40 transition-opacity duration-300 pointer-events-none ${
+          className={`absolute top-0 left-0 w-full bg-gradient-to-b from-black/90 via-black/50 to-transparent ${
+            isDockedSeriesLayout ? 'p-2.5 sm:p-5 pt-[max(0.5rem,env(safe-area-inset-top))]' : 'p-3 sm:p-6 pt-[max(0.75rem,env(safe-area-inset-top))]'
+          } flex items-center justify-between gap-2 z-40 transition-opacity duration-300 pointer-events-none ${
             showControls && !isLocked ? 'opacity-100' : 'opacity-0'
           }`}
         >
@@ -4033,7 +4240,7 @@ export default function VideoPlayerModal({
               title="Back"
               className="p-1 text-white hover:text-white/80 transition-colors flex-shrink-0 cursor-pointer"
             >
-              <ChevronLeft size={28} className="stroke-[2.5]" />
+              <ChevronLeft size={isDockedSeriesLayout ? 24 : 28} className="stroke-[2.5]" />
             </button>
 
             <div className="flex items-center gap-2 sm:gap-3 flex-wrap min-w-0">
@@ -4055,7 +4262,7 @@ export default function VideoPlayerModal({
                         setShowSeasonDropdown(next);
                         resetAutoHideTimer();
                       }}
-                      className="bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg px-2.5 py-1 text-xs text-white font-semibold flex items-center gap-1 backdrop-blur-md shadow-sm transition-colors cursor-pointer"
+                      className="bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs text-white font-semibold flex items-center gap-1 backdrop-blur-md shadow-sm transition-colors cursor-pointer"
                     >
                       <span>Season {currentSeason?.seasonNumber || (activeSeasonIdx + 1)}</span>
                       <ChevronDown size={13} className={`transition-transform duration-200 ${showSeasonDropdown ? 'rotate-180 text-emerald-400' : 'text-neutral-400'}`} />
@@ -4064,7 +4271,7 @@ export default function VideoPlayerModal({
                     {showSeasonDropdown && (
                       <div
                         onScroll={() => resetAutoHideTimer()}
-                        className="absolute top-full left-0 mt-2 bg-neutral-900/95 border border-neutral-700 rounded-xl shadow-2xl py-1 min-w-[130px] max-h-60 overflow-y-auto backdrop-blur-lg z-50"
+                        className="absolute top-full left-0 mt-2 bg-neutral-900/95 border border-neutral-700 rounded-xl shadow-2xl py-1 min-w-[130px] max-h-[min(15rem,calc(100dvh-8rem))] overflow-y-auto backdrop-blur-lg z-50"
                       >
                         <div className="px-3 py-1.5 text-[10px] font-bold text-neutral-400 uppercase tracking-wider border-b border-neutral-800">
                           Seasons ({seasonsList.length})
@@ -4097,7 +4304,7 @@ export default function VideoPlayerModal({
                         setShowEpisodeDropdown(next);
                         resetAutoHideTimer();
                       }}
-                      className="bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg px-2.5 py-1 text-xs text-white font-semibold flex items-center gap-1 backdrop-blur-md shadow-sm transition-colors cursor-pointer max-w-[150px] sm:max-w-[200px]"
+                      className="bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs text-white font-semibold flex items-center gap-1 backdrop-blur-md shadow-sm transition-colors cursor-pointer max-w-[125px] sm:max-w-[200px]"
                     >
                       <span className="truncate">
                         {currentEpisode
@@ -4110,7 +4317,7 @@ export default function VideoPlayerModal({
                     {showEpisodeDropdown && (
                       <div
                         onScroll={() => resetAutoHideTimer()}
-                        className="absolute top-full left-0 mt-2 bg-neutral-900/95 border border-neutral-700 rounded-xl shadow-2xl py-1 min-w-[200px] max-w-xs max-h-64 overflow-y-auto backdrop-blur-lg z-50"
+                        className="absolute top-full left-0 mt-2 bg-neutral-900/95 border border-neutral-700 rounded-xl shadow-2xl py-1 min-w-[200px] max-w-xs max-h-[min(16rem,calc(100dvh-8rem))] overflow-y-auto backdrop-blur-lg z-50"
                       >
                         <div className="px-3 py-1.5 text-[10px] font-bold text-neutral-400 uppercase tracking-wider border-b border-neutral-800">
                           Season {currentSeason?.seasonNumber} Episodes ({episodesList.length})
@@ -4152,7 +4359,7 @@ export default function VideoPlayerModal({
             onPointerDown={handleControlInteractionStart}
             onPointerUp={handleControlInteractionEnd}
             onPointerCancel={handleControlInteractionEnd}
-            className={`flex items-center gap-3.5 sm:gap-5 ${
+            className={`flex items-center gap-2.5 sm:gap-5 ${
               showControls && !isLocked ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
@@ -4164,11 +4371,11 @@ export default function VideoPlayerModal({
               className="flex flex-col items-center justify-center text-white/90 hover:text-white transition-colors cursor-pointer group active:scale-95"
             >
               {isFullscreen ? (
-                <Minimize size={22} className="stroke-[2.2] group-hover:scale-110 transition-transform text-white" />
+                <Minimize size={isDockedSeriesLayout ? 19 : 22} className="stroke-[2.2] group-hover:scale-110 transition-transform text-white" />
               ) : (
-                <Maximize size={22} className="stroke-[2.2] group-hover:scale-110 transition-transform text-white" />
+                <Maximize size={isDockedSeriesLayout ? 19 : 22} className="stroke-[2.2] group-hover:scale-110 transition-transform text-white" />
               )}
-              <span className="text-[10px] font-medium tracking-tight mt-0.5">{isFullscreen ? 'Normal' : 'Full'}</span>
+              <span className="text-[10px] font-medium tracking-tight mt-0.5 hidden min-[380px]:inline">{isFullscreen ? 'Normal' : 'Full'}</span>
             </button>
 
             {/* Help Button */}
@@ -4181,8 +4388,8 @@ export default function VideoPlayerModal({
               title="Help"
               className="flex flex-col items-center justify-center text-white/90 hover:text-white transition-colors cursor-pointer group"
             >
-              <HelpCircle size={22} className="stroke-[2.2] group-hover:scale-110 transition-transform" />
-              <span className="text-[10px] font-medium tracking-tight mt-0.5">Help</span>
+              <HelpCircle size={isDockedSeriesLayout ? 19 : 22} className="stroke-[2.2] group-hover:scale-110 transition-transform" />
+              <span className="text-[10px] font-medium tracking-tight mt-0.5 hidden min-[380px]:inline">Help</span>
             </button>
 
             {/* Setting Button */}
@@ -4198,15 +4405,17 @@ export default function VideoPlayerModal({
               title="Setting"
               className="flex flex-col items-center justify-center text-white/90 hover:text-white transition-colors cursor-pointer group"
             >
-              <Settings size={22} className="stroke-[2.2] group-hover:rotate-45 transition-transform" />
-              <span className="text-[10px] font-medium tracking-tight mt-0.5">Setting</span>
+              <Settings size={isDockedSeriesLayout ? 19 : 22} className="stroke-[2.2] group-hover:rotate-45 transition-transform" />
+              <span className="text-[10px] font-medium tracking-tight mt-0.5 hidden min-[380px]:inline">Setting</span>
             </button>
           </div>
         </div>
 
         {/* CENTER CONTROLS: 10s Rewind, Solid White Play/Pause, 10s Forward */}
         <div
-          className={`absolute inset-0 m-auto w-fit h-fit flex items-center justify-center gap-12 sm:gap-20 z-40 transition-opacity duration-300 pointer-events-none ${
+          className={`absolute inset-0 m-auto w-fit h-fit flex items-center justify-center ${
+            isDockedSeriesLayout ? 'gap-9 sm:gap-16 md:gap-20' : 'gap-12 sm:gap-20'
+          } z-40 transition-opacity duration-300 pointer-events-none ${
             (showControls || autoplayBlocked) && !isLocked && (!isLoading || autoplayBlocked) ? 'opacity-100' : 'opacity-0'
           }`}
         >
@@ -4225,7 +4434,7 @@ export default function VideoPlayerModal({
               (showControls || autoplayBlocked) && !isLocked && (!isLoading || autoplayBlocked) ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
-            <Rewind10Icon className="w-10 h-10 sm:w-12 sm:h-12" />
+            <Rewind10Icon className={isDockedSeriesLayout ? 'w-8 h-8 sm:w-11 sm:h-11' : 'w-10 h-10 sm:w-12 sm:h-12'} />
           </button>
 
           {/* Large Center Solid White Play / Pause Button */}
@@ -4244,9 +4453,9 @@ export default function VideoPlayerModal({
             }`}
           >
             {isPlaying ? (
-              <Pause size={44} className="fill-white stroke-none" />
+              <Pause size={isDockedSeriesLayout ? 36 : 44} className="fill-white stroke-none sm:w-11 sm:h-11" />
             ) : (
-              <Play size={44} className="fill-white stroke-none ml-1" />
+              <Play size={isDockedSeriesLayout ? 36 : 44} className="fill-white stroke-none ml-1 sm:w-11 sm:h-11" />
             )}
           </button>
 
@@ -4265,7 +4474,7 @@ export default function VideoPlayerModal({
               (showControls || autoplayBlocked) && !isLocked && (!isLoading || autoplayBlocked) ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
-            <Forward10Icon className="w-10 h-10 sm:w-12 sm:h-12" />
+            <Forward10Icon className={isDockedSeriesLayout ? 'w-8 h-8 sm:w-11 sm:h-11' : 'w-10 h-10 sm:w-12 sm:h-12'} />
           </button>
         </div>
 
@@ -4275,7 +4484,9 @@ export default function VideoPlayerModal({
           onPointerDown={handleControlInteractionStart}
           onPointerUp={handleControlInteractionEnd}
           onPointerCancel={handleControlInteractionEnd}
-          className={`absolute bottom-0 left-0 w-full bg-gradient-to-t from-black/95 via-black/75 to-transparent p-3 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-2 sm:space-y-3 z-40 transition-opacity duration-300 ${
+          className={`absolute bottom-0 left-0 w-full bg-gradient-to-t from-black/95 via-black/75 to-transparent ${
+            isDockedSeriesLayout ? 'p-2.5 sm:p-5 pb-2.5 sm:pb-4 space-y-1.5 sm:space-y-3' : 'p-3 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-2 sm:space-y-3'
+          } z-40 transition-opacity duration-300 ${
             showControls && !isLocked ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
@@ -4359,16 +4570,16 @@ export default function VideoPlayerModal({
             </button>
 
             {/* Right: Fit, Language, Speed, Quality */}
-            <div className="flex items-center gap-4 sm:gap-6">
+            <div className={`flex items-center ${isDockedSeriesLayout ? 'gap-2.5 min-[400px]:gap-4 sm:gap-6' : 'gap-4 sm:gap-6'}`}>
               {/* Fit Button */}
               <button
                 type="button"
                 onClick={handleToggleFit}
                 title={`Screen: ${videoFitLabel}`}
-                className="flex items-center gap-1.5 text-white/90 hover:text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer active:scale-95"
+                className="flex items-center gap-1 sm:gap-1.5 text-white/90 hover:text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer active:scale-95"
               >
                 <PlayerFitIcon className="w-4 h-4" />
-                <span>{videoFitLabel}</span>
+                <span className={isDockedSeriesLayout ? 'hidden min-[420px]:inline' : ''}>{videoFitLabel}</span>
               </button>
 
               {/* Language Button & Popover */}
@@ -4383,10 +4594,10 @@ export default function VideoPlayerModal({
                     resetAutoHideTimer();
                   }}
                   title="Language & Subtitles"
-                  className="flex items-center gap-1.5 text-white/90 hover:text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer active:scale-95"
+                  className="flex items-center gap-1 sm:gap-1.5 text-white/90 hover:text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer active:scale-95"
                 >
                   <PlayerLanguageIcon className="w-4 h-4" />
-                  <span>Language</span>
+                  <span className={isDockedSeriesLayout ? 'hidden min-[420px]:inline' : ''}>Language</span>
                 </button>
 
                 {showLanguageMenu && (
@@ -4796,93 +5007,6 @@ export default function VideoPlayerModal({
           </div>
         )}
 
-        {/* Help Dialog Modal */}
-        {showHelpModal && (
-          <div
-            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
-            onClick={() => setShowHelpModal(false)}
-          >
-            <div
-              className="bg-neutral-900 border border-neutral-800 rounded-3xl max-w-sm w-full p-5 sm:p-6 text-white shadow-2xl space-y-4"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <HelpCircle size={20} className="text-emerald-400" />
-                  <h3 className="font-bold text-sm tracking-wide text-white">Player Help & Controls</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowHelpModal(false)}
-                  className="p-1 rounded-full text-gray-400 hover:text-white hover:bg-neutral-800 transition-colors cursor-pointer"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs text-neutral-300 leading-relaxed">
-                <div className="flex items-start gap-2.5">
-                  <Unlock size={16} className="text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="text-white block">Tap to Lock:</strong>
-                    Locks the screen controls so accidental taps don&apos;t interrupt your watch.
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-2.5">
-                  <Rewind10Icon className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="text-white block">10-Second Skip:</strong>
-                    Tap the circular (10) buttons to jump backward or forward 10 seconds.
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-2.5">
-                  <Maximize size={16} className="text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="text-white block">Screen Badi (Fullscreen):</strong>
-                    Tap Fullscreen or Fit to maximize the video to fill your device screen completely.
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-2.5">
-                  <PlayerFitIcon className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="text-white block">Fit Screen:</strong>
-                    Toggle between Fit (contain), Fill (full screen without borders), and Stretch.
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-2.5">
-                  <PlayerLanguageIcon className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <strong className="text-white block">Language:</strong>
-                    Select Audio languages and turn Subtitles on or off.
-                  </div>
-                </div>
-
-                {isSeries && (
-                  <div className="flex items-start gap-2.5">
-                    <ChevronDown size={16} className="text-emerald-400 flex-shrink-0 mt-0.5" />
-                    <div>
-                      <strong className="text-white block">Seasons & Episodes:</strong>
-                      Directly switch seasons and episodes using top dropdown selectors.
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowHelpModal(false)}
-                className="w-full bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs py-2.5 rounded-xl uppercase tracking-wider cursor-pointer transition-colors shadow"
-              >
-                Got It
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Premium Cinematic Movie Hub Intro Animation */}
         {showIntro && (
           <MovieHubIntro
@@ -4894,6 +5018,83 @@ export default function VideoPlayerModal({
           />
         )}
       </div>
+
+      {/* Scroll-Based Series Details & Netflix-Style Episodes Section (Visible below player when watching series in non-fullscreen) */}
+      {isDockedSeriesLayout && (
+        <div
+          aria-label="Series Details and Episodes"
+          className="relative z-20 w-full bg-black text-white min-h-[calc(100dvh-160px)]"
+        >
+          <div className="relative overflow-hidden">
+            {detailsBackdropUrl && (
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-[340px] sm:h-[420px] overflow-hidden opacity-40">
+                <img
+                  src={detailsBackdropUrl}
+                  alt=""
+                  aria-hidden="true"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                  className="w-full h-full object-cover object-top scale-105"
+                />
+                <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/65 to-black" />
+                <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-transparent to-black/80" />
+              </div>
+            )}
+
+            <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-[calc(3.5rem+env(safe-area-inset-bottom))] space-y-4">
+              {/* Existing Series Details Header & Synopsis */}
+              <div className="space-y-2">
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-2xl font-bold tracking-tight text-white leading-tight truncate">
+                    {seriesOrMovieTitle}
+                  </h2>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm text-white/75">
+                    {activeEpisodeDisplay.episodeCodeLabel && (
+                      <span className="font-semibold text-white">
+                        {activeEpisodeDisplay.episodeCodeLabel}
+                      </span>
+                    )}
+                    {activeEpisodeDisplay.episodeCodeLabel && activeEpisodeDisplay.title && (
+                      <span className="text-white/35">•</span>
+                    )}
+                    <span className="text-white/90 font-medium truncate max-w-[68vw] sm:max-w-lg">
+                      {activeEpisodeDisplay.title}
+                    </span>
+                    {targetMovie?.releaseYear && (
+                      <>
+                        <span className="text-white/35">•</span>
+                        <span className="text-white/55">{targetMovie.releaseYear}</span>
+                      </>
+                    )}
+                    {targetMovie?.genre && (
+                      <>
+                        <span className="text-white/35">•</span>
+                        <span className="text-white/55 truncate max-w-[180px]">{targetMovie.genre}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {targetMovie?.description && (
+                  <p className="text-xs sm:text-[13.5px] text-white/70 leading-relaxed line-clamp-3 max-w-3xl">
+                    {targetMovie.description}
+                  </p>
+                )}
+              </div>
+
+              {/* Dynamic Season Tabs & Horizontally Scrollable 16:9 Episode Cards */}
+              <SeriesEpisodesSection
+                movie={targetMovie}
+                seasonsList={seasonsList}
+                activeSeasonIndex={activeSeasonIdx}
+                activeEpisodeIndex={activeEpisodeIdx}
+                onSelectEpisode={handleSelectSeriesEpisode}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 

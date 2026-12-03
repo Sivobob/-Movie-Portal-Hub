@@ -15,12 +15,18 @@ service cloud.firestore {
       return isSignedIn() 
         && (
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-          request.auth.token.email == 'riteshjaat001100@gmail.com' ||
-          request.auth.token.email == 'adityaantil260@gmail.com' ||
-          request.auth.token.email == 'amandabasladpuriya@gmail.com' ||
-          request.auth.token.email == 'movieboxproapk007711@gmail.com' ||
-          request.auth.token.email == 'movieboxproapp0011@gmail.com' ||
-          (request.auth.token.keys().hasAll(['email_verified']) && request.auth.token.email_verified == true && request.auth.token.email in ['riteshjaat001100@gmail.com', 'adityaantil260@gmail.com', 'amandabasladpuriya@gmail.com', 'movieboxproapk007711@gmail.com', 'movieboxproapp0011@gmail.com'])
+          (
+            request.auth.token.keys().hasAll(['email', 'email_verified']) &&
+            request.auth.token.email_verified == true &&
+            request.auth.token.email in [
+              'riteshdahiyajaat00@gmail.com',
+              'riteshjaat001100@gmail.com',
+              'adityaantil260@gmail.com',
+              'amandabasladpuriya@gmail.com',
+              'movieboxproapk007711@gmail.com',
+              'movieboxproapp0011@gmail.com'
+            ]
+          )
         );
     }
 

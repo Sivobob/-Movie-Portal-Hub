@@ -29,18 +29,23 @@ function loadCacheFromDisk(): Record<string, CachedChannelInfo> {
     console.warn('[ChannelRegistry] Error loading cache from disk:', err?.message || err);
   }
 
-  // Auto-seed Movie Hub Database private channel (+s2Qki5-sfnVjZTI1)
-  if (!inMemoryCache['4498557265']) {
-    const movieHubDbEntry: CachedChannelInfo = {
-      channelId: '4498557265',
-      accessHash: '113338100892344891',
-      title: 'Movie Hub Database',
-      username: '+s2Qki5-sfnVjZTI1',
-      updatedAt: Date.now(),
-    };
-    inMemoryCache['4498557265'] = movieHubDbEntry;
-    inMemoryCache['-1004498557265'] = movieHubDbEntry;
+  // Purge any stale legacy channels (e.g. 4451036277, 4498557265, 3432917101, 4340768605)
+  const legacyKeys = ['4451036277', '-1004451036277', '4498557265', '-1004498557265', '3432917101', '-1003432917101', '4340768605', '-1004340768605', 'active_channel'];
+  for (const k of legacyKeys) {
+    if (inMemoryCache[k]) delete inMemoryCache[k];
   }
+
+  // Ensure active authorized channel Provider DB (+ZxL_yMN6Dwk0ZTNl) is always seeded with exact numeric ID & accessHash
+  const providerDbEntry: CachedChannelInfo = {
+    channelId: '2880915492',
+    accessHash: '-3195596845511190848',
+    title: 'Provider DB',
+    username: '+ZxL_yMN6Dwk0ZTNl',
+    updatedAt: Date.now(),
+  };
+  inMemoryCache['2880915492'] = providerDbEntry;
+  inMemoryCache['-1002880915492'] = providerDbEntry;
+  inMemoryCache['ZxL_yMN6Dwk0ZTNl'] = providerDbEntry;
 
   return inMemoryCache;
 }
@@ -108,7 +113,8 @@ export function getAllCachedChannels(): CachedChannelInfo[] {
   for (const item of Object.values(inMemoryCache)) {
     if (item && item.channelId && !seen.has(item.channelId)) {
       seen.add(item.channelId);
-      list.push(item);
+      const title = item.title || (item.channelId === 'ZxL_yMN6Dwk0ZTNl' ? 'Provider DB' : `Channel ${item.channelId}`);
+      list.push({ ...item, title });
     }
   }
 

@@ -21,10 +21,7 @@ const USERNAME_ENTITY_STORAGE_KEY = 'tg_known_username_entities_v1';
 
 // Known channel access hashes (same registry used by backend)
 const KNOWN_ACCESS_HASHES: Record<string, string> = {
-  '4451036277': '-4249150958547605887',
-  '3432917101': '-4482230480674919611',
-  '4498557265': '113338100892344891',
-  '4340768605': '1132591071925895642',
+  '2880915492': '-3195596845511190848',
 };
 
 const KNOWN_USERNAMES: Record<string, { channelId: string; accessHash: string }> = {

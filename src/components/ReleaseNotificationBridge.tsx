@@ -319,9 +319,9 @@ export default function ReleaseNotificationBridge() {
       try {
         (window as any).AndroidPlayerBridge?.setBackendBaseUrl?.(PRE_BACKEND_URL);
       } catch {}
-      probeWorkingBackendUrl()
+      probeWorkingBackendUrl(true)
         .then((resolved) => {
-          if (resolved && !/^https?:\/\/127\.0\.0\.1/i.test(resolved)) {
+          if (resolved && !/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(resolved)) {
             try {
               (window as any).AndroidPlayerBridge?.setBackendBaseUrl?.(resolved);
             } catch {}

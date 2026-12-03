@@ -1,29 +1,32 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   collection,
   doc,
   getDocFromServer,
   getDocsFromServer,
   onSnapshot,
-  query,
-  where,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, getFirebaseDiagnosticInfo, handleFirestoreError, OperationType } from '../firebase';
+import { useAuth } from './AuthContext';
 import {
   MovieData,
+  clearAllMoviesLocally,
   getLocalMovies,
   getCatalogFromIdb,
-  fetchSeedCatalogJson,
+  fetchRemoteSeedCatalogResult,
   fetchMergedMoviesCatalog,
   getTimestampMs,
+  isBeforeCatalogWipe,
+  purgePreWipeFirestoreMoviesIfAdmin,
+  reconcileCatalogToFirestoreIfAdmin,
   saveLocalMovies,
   sortMoviesList,
   isMovieDeleted,
 } from '../services/movieStorage';
 import { normalizeMoviePosters } from '../utils/posterUrl';
-import { buildApiUrl } from '../utils/apiConfig';
-import { hasPlayableContent, isSeriesComplete } from '../utils/seriesCompleteness';
-
+import { buildApiUrl, probeWorkingBackendUrl } from '../utils/apiConfig';
+import { hasPlayableContent, isMovieRecordSeries, normalizeSeriesSeasons } from '../utils/seriesCompleteness';
 
 interface MoviesContextValue {
   movies: MovieData[];
@@ -37,7 +40,6 @@ const MoviesContext = createContext<MoviesContextValue>({
   refreshMovies: async () => {},
 });
 
-const FOREGROUND_HEARTBEAT_MS = 15000;
 const MIN_SERVER_SYNC_GAP_MS = 1500;
 
 function hasRealPosterUrl(url?: string | null): boolean {
@@ -48,6 +50,35 @@ function hasRealPosterUrl(url?: string | null): boolean {
 function countMovieEpisodes(movie?: MovieData | null): number {
   if (!movie || !Array.isArray(movie.seasons)) return 0;
   return movie.seasons.reduce((acc, s) => acc + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0);
+}
+
+function isCatalogItemEligible(m: any): boolean {
+  return Boolean(
+    m &&
+      m.id &&
+      m.published !== false &&
+      hasPlayableContent(m) &&
+      !isBeforeCatalogWipe(m) &&
+      !isMovieDeleted(m.id, m.title, m.originalTitle)
+  );
+}
+
+function logCatalogSummary(source: string, list: MovieData[]) {
+  let seriesCount = 0;
+  let movieCount = 0;
+  let hdCount = 0;
+  for (const m of list) {
+    if (isMovieRecordSeries(m)) seriesCount++;
+    else movieCount++;
+    if (String(m.qualityBadge || '').toUpperCase() === 'HD') hdCount++;
+  }
+  console.info('[MovieHub Sync Diag] Catalog snapshot summary:', {
+    source,
+    totalPublished: list.length,
+    publishedMovies: movieCount,
+    publishedSeries: seriesCount,
+    hdCount,
+  });
 }
 
 function buildCatalogSignature(list: MovieData[]): string {
@@ -74,6 +105,7 @@ function mergeMovieRecord(existing: MovieData | undefined, incoming: MovieData, 
   const existingEpCount = countMovieEpisodes(existing);
   const incomingEpCount = countMovieEpisodes(incoming);
   const incomingHasMoreContent = incomingEpCount > existingEpCount;
+  const existingHasMoreContent = existingEpCount > incomingEpCount;
 
   const incomingTgDate = getTimestampMs(incoming.telegramDateMs);
   const existingTgDate = getTimestampMs(existing.telegramDateMs);
@@ -84,22 +116,34 @@ function mergeMovieRecord(existing: MovieData | undefined, incoming: MovieData, 
 
   const incomingHasAuthenticSeedDate = incomingTgDate > 0 && existingTgDate <= 0;
 
+  const existingHasTitle = Boolean(String(existing.title || '').trim());
+  const incomingHasTitle = Boolean(String(incoming.title || '').trim());
   const existingBadge = String(existing.qualityBadge || '').trim().toUpperCase();
   const incomingBadge = String(incoming.qualityBadge || '').trim().toUpperCase();
   const incomingUpgradedFromPrint = existingBadge === 'HDTC' && incomingBadge === 'HD';
 
-  const base = incomingUpgradedFromPrint
+  // Fresh server data (preferIncoming=true) wins unless incoming lacks a title or existing has strictly more episodes
+  const base = !incomingHasTitle && existingHasTitle
+    ? existing
+    : incomingUpgradedFromPrint
     ? incoming
     : preferIncoming
-    ? existingUpdated > incomingUpdated &&
-      !incomingHasMoreContent &&
-      !incomingHasAuthenticSeedDate &&
-      hasRealPosterUrl(existing.posterUrl)
+    ? existingHasMoreContent
       ? existing
-      : incoming
+      : incomingUpdated >= existingUpdated || existingUpdated === 0
+      ? incoming
+      : existing
     : incomingHasMoreContent || incomingUpdated > existingUpdated || incomingHasAuthenticSeedDate
     ? incoming
     : existing;
+  const other = base === incoming ? existing : incoming;
+
+  function pickNonEmpty<T>(primary: T, fallback: T): T {
+    if (primary !== undefined && primary !== null && String(primary).trim() !== '') {
+      return primary;
+    }
+    return fallback;
+  }
 
   const bestPoster = hasRealPosterUrl(base.posterUrl)
     ? base.posterUrl
@@ -120,15 +164,32 @@ function mergeMovieRecord(existing: MovieData | undefined, incoming: MovieData, 
   const resolvedBadge = incomingUpgradedFromPrint
     ? incoming.qualityBadge
     : incomingBadge && incomingBadge !== 'NONE'
-    ? (incomingUpdated >= existingUpdated || !existingBadge || existingBadge === 'NONE'
+    ? (preferIncoming || incomingUpdated >= existingUpdated || !existingBadge || existingBadge === 'NONE'
         ? incoming.qualityBadge
         : existing.qualityBadge)
     : existingBadge && existingBadge !== 'NONE'
     ? existing.qualityBadge
     : base.qualityBadge;
 
+  const baseSeasons = Array.isArray(base.seasons) && base.seasons.length > 0 ? base.seasons : other.seasons;
+
   return {
+    ...other,
     ...base,
+    title: pickNonEmpty(base.title, other.title),
+    originalTitle: pickNonEmpty(base.originalTitle, other.originalTitle),
+    streamingUrl: pickNonEmpty(base.streamingUrl, other.streamingUrl),
+    displayCategory: pickNonEmpty(base.displayCategory, other.displayCategory),
+    originalCategory: pickNonEmpty(base.originalCategory, other.originalCategory),
+    contentType: pickNonEmpty(base.contentType, other.contentType),
+    language: pickNonEmpty(base.language, other.language),
+    genre: pickNonEmpty(base.genre, other.genre),
+    releaseYear: base.releaseYear || other.releaseYear,
+    runtime: pickNonEmpty(base.runtime, other.runtime),
+    duration: base.duration || other.duration,
+    rating: base.rating ?? other.rating,
+    ...(baseSeasons ? { seasons: baseSeasons } : {}),
+    published: incoming.published !== false && existing.published !== false ? true : base.published,
     ...(preservedTgDate ? { telegramDateMs: preservedTgDate } : {}),
     ...(resolvedBadge ? { qualityBadge: resolvedBadge } : {}),
     posterUrl: bestPoster,
@@ -137,8 +198,10 @@ function mergeMovieRecord(existing: MovieData | undefined, incoming: MovieData, 
 }
 
 export function MoviesProvider({ children }: { children: React.ReactNode }) {
+  const { user, loading: authLoading, isAdmin } = useAuth();
+
   const initialLocal = sortMoviesList(
-    getLocalMovies().filter((m: any) => m && m.published !== false && hasPlayableContent(m) && isSeriesComplete(m))
+    getLocalMovies().filter((m: any) => isCatalogItemEligible(m))
   );
 
   const [movies, setMovies] = useState<MovieData[]>(initialLocal);
@@ -169,16 +232,8 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     if (!isMountedRef.current || !Array.isArray(rawList) || rawList.length === 0) return;
     const normalized = sortMoviesList<MovieData>(
       rawList
-        .filter(
-          (m: any) =>
-            m &&
-            m.id &&
-            m.published !== false &&
-            hasPlayableContent(m) &&
-            isSeriesComplete(m) &&
-            !isMovieDeleted(m.id, m.title, m.originalTitle)
-        )
-        .map((m) => normalizeMoviePosters(m) as MovieData)
+        .map((m) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
+        .filter((m: any) => isCatalogItemEligible(m))
     );
 
     setMovies((prev) => {
@@ -212,19 +267,24 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         return syncInFlightRef.current;
       }
 
-      const publishedQuery = query(collection(db, 'movies'), where('published', '==', true));
+      const moviesColRef = collection(db, 'movies');
 
       const task = (async () => {
         try {
           lastServerSyncMsRef.current = Date.now();
-          const snap = await getDocsFromServer(publishedQuery);
-          const docsList = snap.docs.map(
-            (d) => ({ id: d.id, ...d.data() } as MovieData)
-          );
+          const snap = await getDocsFromServer(moviesColRef);
+          const docsList = snap.docs
+            .map((d) => ({ id: d.id, ...d.data() } as MovieData))
+            .filter((m) => isCatalogItemEligible(m));
+          logCatalogSummary('firestore_getDocsFromServer', docsList);
           if (docsList.length > 0) {
             mergeMoviesIntoState(docsList, true);
           }
-        } catch (err) {
+        } catch (err: any) {
+          console.warn('[MovieHub Sync Diag] Firestore getDocsFromServer error:', {
+            code: err?.code,
+            message: err?.message || String(err),
+          });
           handleFirestoreError(err, OperationType.LIST, 'movies', false);
         } finally {
           syncInFlightRef.current = null;
@@ -239,9 +299,16 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
 
   const refreshMovies = useCallback(
     async (forceResubscribe = false) => {
-      const seedData = await fetchSeedCatalogJson().catch(() => []);
-      if (isMountedRef.current && seedData.length > 0) {
-        mergeMoviesIntoState(seedData, true);
+      if (Capacitor.isNativePlatform()) {
+        await probeWorkingBackendUrl(true).catch(() => null);
+      }
+      const seedRes = await fetchRemoteSeedCatalogResult().catch(() => ({
+        items: [] as MovieData[],
+        fromRemote: false,
+        sourceUrl: '',
+      }));
+      if (isMountedRef.current && seedRes.items.length > 0) {
+        mergeMoviesIntoState(seedRes.items, seedRes.fromRemote);
       }
       await syncFromServer(true);
       if (forceResubscribe) {
@@ -264,21 +331,63 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     let sseRetryMs = 1500;
     let bc: BroadcastChannel | null = null;
 
+    const fbDiag = getFirebaseDiagnosticInfo();
+    console.info('[MovieHub Sync Diag] Initializing catalog & Firestore listeners:', {
+      platform: Capacitor.isNativePlatform() ? 'android_apk' : 'web',
+      projectId: fbDiag.projectId,
+      database: fbDiag.firestoreDatabaseId,
+      authLoading,
+      userUid: user?.uid || null,
+      userEmail: user?.email || null,
+      isAdmin,
+    });
+
     const loadSeedCatalog = async (force = false) => {
       const now = Date.now();
-      if (!force && now - lastSeedFetchMsRef.current < 10_000) return;
+      if (!force && now - lastSeedFetchMsRef.current < 8_000) return;
       lastSeedFetchMsRef.current = now;
-      const seedData = await fetchSeedCatalogJson().catch(() => []);
-      if (active && seedData.length > 0) {
-        mergeMoviesIntoState(seedData, true);
+      if (Capacitor.isNativePlatform() && force) {
+        await probeWorkingBackendUrl(false).catch(() => null);
+      }
+      const seedRes = await fetchRemoteSeedCatalogResult().catch(() => ({
+        items: [] as MovieData[],
+        fromRemote: false,
+        sourceUrl: '',
+      }));
+      if (active && seedRes.items.length > 0) {
+        // Strictly prioritize remote server catalog over local cache; never let stale bundled seed overwrite newer data
+        mergeMoviesIntoState(seedRes.items, seedRes.fromRemote);
+        if (seedRes.fromRemote && isAdmin && !Capacitor.isNativePlatform()) {
+          void reconcileCatalogToFirestoreIfAdmin(seedRes.items, true);
+        }
       }
     };
 
-    // Hydrate from cached catalog + IDB + seed on initial boot
+    // Ensure native remote backend URL is probed immediately so /api/movies/catalog & SSE don't wait
+    if (Capacitor.isNativePlatform()) {
+      void probeWorkingBackendUrl(true).then(() => {
+        if (active) {
+          void loadSeedCatalog(true);
+          if (!sseConnectedRef.current) {
+            connectLiveCatalogSse();
+          }
+        }
+      });
+    }
+
+    if (isAdmin && user) {
+      void purgePreWipeFirestoreMoviesIfAdmin(true);
+    }
+
+    // Hydrate from remote catalog + Firestore + IDB on initial boot
     fetchMergedMoviesCatalog()
       .then((merged) => {
-        if (active && merged.length > 0) {
+        if (!active) return;
+        if (merged.length > 0) {
           mergeMoviesIntoState(merged, true);
+        } else {
+          setMovies([]);
+          setIsLoading(false);
         }
       })
       .catch(() => {});
@@ -293,7 +402,8 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
 
     void loadSeedCatalog(true);
 
-    const publishedQuery = query(collection(db, 'movies'), where('published', '==', true));
+    // Query full movies collection & filter published !== false so records match Chrome Web App 100%
+    const moviesCollectionRef = collection(db, 'movies');
 
     const attachMoviesSnapshot = () => {
       if (!isMountedRef.current) return;
@@ -304,20 +414,41 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         unsubMovies = null;
       }
 
+      console.info('[MovieHub Sync Diag] Attaching Firestore onSnapshot listener:', {
+        collection: 'movies',
+        projectId: fbDiag.projectId,
+        database: fbDiag.firestoreDatabaseId,
+        userUid: user?.uid || 'anonymous',
+      });
+
       unsubMovies = onSnapshot(
-        publishedQuery,
+        moviesCollectionRef,
         { includeMetadataChanges: false },
         (snapshot) => {
           if (!isMountedRef.current) return;
-          if (!snapshot.metadata.fromCache) {
+          const fromServer = !snapshot.metadata.fromCache;
+          if (fromServer) {
             lastServerSyncMsRef.current = Date.now();
           }
-          const docsList = snapshot.docs.map(
-            (d) => ({ id: d.id, ...d.data() } as MovieData)
+          const docsList = snapshot.docs
+            .map((d) => ({ id: d.id, ...d.data() } as MovieData))
+            .filter((m) => isCatalogItemEligible(m));
+          logCatalogSummary(
+            fromServer ? 'firestore_onSnapshot_server' : 'firestore_onSnapshot_cache',
+            docsList
           );
-          mergeMoviesIntoState(docsList, !snapshot.metadata.fromCache);
+          if (docsList.length > 0) {
+            mergeMoviesIntoState(docsList, fromServer);
+          } else if (fromServer) {
+            setIsLoading(false);
+          }
         },
         (err) => {
+          console.error('[MovieHub Sync Diag] Firestore onSnapshot error:', {
+            code: (err as any)?.code,
+            message: (err as any)?.message || String(err),
+            userUid: user?.uid || null,
+          });
           handleFirestoreError(err, OperationType.LIST, 'movies', false);
           if (isMountedRef.current) {
             setIsLoading(false);
@@ -347,16 +478,29 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       { includeMetadataChanges: false },
       (snap) => {
         if (!isMountedRef.current || !snap.exists()) return;
-        const updatedAt = Number(snap.data()?.updatedAt || 0);
+        const markerData = snap.data() as any;
+        const updatedAt = Number(markerData?.updatedAt || 0);
         if (updatedAt > lastSeenCatalogMarkerRef.current) {
           const hadPreviousMarker = lastSeenCatalogMarkerRef.current > 0;
           lastSeenCatalogMarkerRef.current = updatedAt;
           if (hadPreviousMarker) {
+            console.info('[MovieHub Sync Diag] app_config/catalog_sync updated:', {
+              updatedAt,
+              action: markerData?.action,
+            });
+            if (markerData?.action === 'delete_all') {
+              clearAllMoviesLocally();
+              setMovies([]);
+              setIsLoading(false);
+            }
             void syncFromServer(true);
+            void loadSeedCatalog(true);
           }
         }
       },
-      () => {}
+      (err) => {
+        console.warn('[MovieHub Sync Diag] catalog_sync listener error:', (err as any)?.code || (err as any)?.message);
+      }
     );
 
     // 4. Live Server-Sent Events stream for zero-latency Telegram push updates
@@ -370,10 +514,16 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         const url = buildApiUrl('/api/telegram/live-events');
+        if (/^https?:\/\/127\.0\.0\.1:\d+\//i.test(url)) {
+          console.warn('[MovieHub Sync Diag] Refusing SSE on local bridge URL:', url);
+          return;
+        }
+        console.info('[MovieHub Sync Diag] Connecting Telegram SSE stream:', url);
         sse = new EventSource(url);
         sse.onopen = () => {
           sseConnectedRef.current = true;
           sseRetryMs = 1500;
+          console.info('[MovieHub Sync Diag] Telegram SSE connected:', url);
         };
         sse.addEventListener('catalog_updated', (event: MessageEvent) => {
           if (!active) return;
@@ -384,7 +534,15 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
               : payload?.movie
               ? [payload.movie]
               : [];
-            if (pushedMovies.length > 0) {
+            console.info('[MovieHub Sync Diag] SSE catalog_updated received:', {
+              pushedCount: pushedMovies.length,
+              action: payload?.action,
+            });
+            if (payload?.action === 'delete_all') {
+              clearAllMoviesLocally();
+              setMovies([]);
+              setIsLoading(false);
+            } else if (pushedMovies.length > 0) {
               mergeMoviesIntoState(pushedMovies, true);
             }
           } catch {}
@@ -409,7 +567,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     };
     connectLiveCatalogSse();
 
-    // 5. Lightweight foreground heartbeat (never tears down active onSnapshot when catalog is unchanged)
+    // 5. Lightweight foreground heartbeat (keeps APK synced with Telegram server & Firestore even if SSE drops on mobile data)
     const checkCatalogMarkerFromServer = async () => {
       if (!isMountedRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -429,10 +587,13 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     };
 
     heartbeatTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void checkCatalogMarkerFromServer();
-      void loadSeedCatalog(true);
-      void syncFromServer(true);
-    }, 5000);
+      void loadSeedCatalog(false);
+      if (!sseConnectedRef.current) {
+        connectLiveCatalogSse();
+      }
+    }, 10000);
 
     // 6. Same-device & cross-tab instant updates
     const handleDirectMovieUpsert = (event: Event) => {
@@ -451,11 +612,12 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const local = sortMoviesList(
-        getLocalMovies().filter((m: any) => m && m.published !== false && hasPlayableContent(m) && isSeriesComplete(m))
+        getLocalMovies().filter((m: any) => isCatalogItemEligible(m))
       );
       if (local.length > 0) {
-        mergeMoviesIntoState(local, true);
+        mergeMoviesIntoState(local, false);
       }
+      void loadSeedCatalog(true);
       void syncFromServer(true);
     };
     window.addEventListener('movies_updated', handleLocalMoviesUpdated);
@@ -480,10 +642,18 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       resumeDebounceTimer = setTimeout(() => {
         resumeDebounceTimer = null;
         if (!isMountedRef.current) return;
-        if (!sse) connectLiveCatalogSse();
+        console.info('[MovieHub Sync Diag] Foreground resume sync triggered');
+        if (Capacitor.isNativePlatform()) {
+          void probeWorkingBackendUrl(true).then(() => {
+            if (active && !sseConnectedRef.current) connectLiveCatalogSse();
+            if (active) void loadSeedCatalog(true);
+          });
+        } else {
+          if (!sse) connectLiveCatalogSse();
+          void loadSeedCatalog(true);
+        }
         void checkCatalogMarkerFromServer();
-        void loadSeedCatalog(false);
-        void syncFromServer(false);
+        void syncFromServer(true);
       }, 250);
     };
 
@@ -494,9 +664,19 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     };
 
     const handleOnline = () => {
+      console.info('[MovieHub Sync Diag] Network connectivity restored — reattaching Firestore & SSE');
+      if (Capacitor.isNativePlatform()) {
+        void probeWorkingBackendUrl(true).then(() => {
+          if (active) {
+            connectLiveCatalogSse();
+            void loadSeedCatalog(true);
+          }
+        });
+      } else {
+        connectLiveCatalogSse();
+        void loadSeedCatalog(true);
+      }
       attachMoviesSnapshot();
-      connectLiveCatalogSse();
-      void loadSeedCatalog(true);
       void syncFromServer(true);
     };
 
@@ -516,6 +696,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('focus', scheduleResumeSync);
     window.addEventListener('pageshow', scheduleResumeSync);
     window.addEventListener('movie_portal_resume_sync', scheduleResumeSync);
+    window.addEventListener('movie_portal_network_restored', handleOnline);
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -553,10 +734,11 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('focus', scheduleResumeSync);
       window.removeEventListener('pageshow', scheduleResumeSync);
       window.removeEventListener('movie_portal_resume_sync', scheduleResumeSync);
+      window.removeEventListener('movie_portal_network_restored', handleOnline);
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [mergeMoviesIntoState, syncFromServer]);
+  }, [mergeMoviesIntoState, syncFromServer, user?.uid, authLoading, isAdmin]);
 
   return (
     <MoviesContext.Provider value={{ movies, isLoading, refreshMovies }}>

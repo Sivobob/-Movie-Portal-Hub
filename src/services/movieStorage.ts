@@ -6,7 +6,12 @@ import {
   guardedFirestoreWrite,
   isFirestoreWriteAllowed,
 } from './firestoreQuotaService';
-import { buildApiUrl, PRE_BACKEND_URL, LIVE_BACKEND_URL } from '../utils/apiConfig';
+import {
+  buildApiUrl,
+  getRemoteCatalogCandidateUrls,
+  PRE_BACKEND_URL,
+  LIVE_BACKEND_URL,
+} from '../utils/apiConfig';
 import { hasPlayableContent, normalizeSeriesSeasons } from '../utils/seriesCompleteness';
 
 export interface MovieData {
@@ -50,6 +55,10 @@ export interface MovieData {
       episodeLabel?: string;
       title: string;
       streamUrl: string;
+      thumbnailUrl?: string;
+      thumbnail?: string;
+      stillUrl?: string;
+      image?: string;
       quality?: string;
       videoQualities?: Record<string, string>;
       duration?: string;
@@ -248,6 +257,18 @@ const IDB_STORE = 'catalog';
 const IDB_KEY = 'movies_v4';
 
 const DELETED_MOVIES_KEY = 'movie_portal_deleted_ids_v2';
+export const CATALOG_WIPE_EPOCH_MS = 1796278565000;
+const CATALOG_WIPE_STORAGE_KEY = 'movie_portal_catalog_wipe_epoch_v1';
+
+export function isBeforeCatalogWipe(m: any): boolean {
+  if (!m || CATALOG_WIPE_EPOCH_MS <= 0) return false;
+  const maxTs = Math.max(
+    getTimestampMs(m.updatedAt),
+    getTimestampMs(m.createdAt),
+    getTimestampMs(m.telegramDateMs)
+  );
+  return maxTs > 0 && maxTs < CATALOG_WIPE_EPOCH_MS;
+}
 
 export function getDeletedMovieIds(): Set<string> {
   const set = new Set<string>();
@@ -334,6 +355,7 @@ export async function getCatalogFromIdb(): Promise<MovieData[]> {
                       m.id &&
                       m.published !== false &&
                       hasPlayableContent(m) &&
+                      !isBeforeCatalogWipe(m) &&
                       !isMovieDeleted(m.id, m.title, m.originalTitle)
                   )
               )
@@ -374,79 +396,149 @@ export async function saveCatalogToIdb(movies: MovieData[]): Promise<void> {
 
 import { BUNDLED_SEED_CATALOG } from './seedCatalog';
 
-export async function fetchSeedCatalogJson(): Promise<MovieData[]> {
+export interface SeedCatalogFetchResult {
+  items: MovieData[];
+  fromRemote: boolean;
+  sourceUrl: string;
+}
+
+function filterAndNormalizeCatalogItems(data: any[]): MovieData[] {
+  return data
+    .map((m: any) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
+    .filter(
+      (m: any) =>
+        m &&
+        m.id &&
+        m.published !== false &&
+        hasPlayableContent(m) &&
+        !isBeforeCatalogWipe(m) &&
+        !isMovieDeleted(m.id, m.title, m.originalTitle)
+    );
+}
+
+export async function fetchRemoteSeedCatalogResult(): Promise<SeedCatalogFetchResult> {
   const bundled = Array.isArray(BUNDLED_SEED_CATALOG)
-    ? BUNDLED_SEED_CATALOG
-        .map((m: any) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
-        .filter(
-          (m: any) =>
-            m &&
-            m.id &&
-            m.published !== false &&
-            hasPlayableContent(m) &&
-            !isMovieDeleted(m.id, m.title, m.originalTitle)
-        )
+    ? filterAndNormalizeCatalogItems(BUNDLED_SEED_CATALOG)
     : [];
 
   try {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const origin = typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
+    const isLocalHostOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
     const bust = Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-    const urls = [
-      buildApiUrl(`/api/movies/catalog?v=${bust}`),
-      `${PRE_BACKEND_URL}/api/movies/catalog?v=${bust}`,
-      `${LIVE_BACKEND_URL}/api/movies/catalog?v=${bust}`,
-      buildApiUrl(`/movies-seed.json?v=${bust}`),
-      `${PRE_BACKEND_URL}/movies-seed.json?v=${bust}`,
-      `/movies-seed.json?v=${bust}`,
-      origin ? `${origin}/movies-seed.json?v=${bust}` : '',
-      `/api/movies/catalog?v=${bust}`,
-    ].filter(Boolean);
 
-    for (const url of urls) {
+    const remoteBases = getRemoteCatalogCandidateUrls();
+    const candidates: Array<{ url: string; isRemote: boolean; isCatalogApi: boolean }> = [];
+    const seenUrls = new Set<string>();
+    const addCandidate = (url: string, isRemote: boolean, isCatalogApi = false) => {
+      const clean = String(url || '').trim();
+      if (!clean || seenUrls.has(clean) || /^https?:\/\/127\.0\.0\.1:\d+\//i.test(clean)) return;
+      seenUrls.add(clean);
+      candidates.push({ url: clean, isRemote, isCatalogApi });
+    };
+
+    // 1. Web browser on live origin: relative live API first
+    if (!isLocalHostOrigin && origin) {
+      addCandidate(`/api/movies/catalog?v=${bust}`, true, true);
+      addCandidate(`${origin}/api/movies/catalog?v=${bust}`, true, true);
+    }
+
+    // 2. Native Android APK or remote fallback: query resolved remote backend(s) (never 127.0.0.1!)
+    const apiCatalogUrl = buildApiUrl(`/api/movies/catalog?v=${bust}`);
+    addCandidate(apiCatalogUrl, !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(apiCatalogUrl), true);
+
+    for (const base of remoteBases) {
+      addCandidate(`${base}/api/movies/catalog?v=${bust}`, true, true);
+    }
+    addCandidate(`${PRE_BACKEND_URL}/api/movies/catalog?v=${bust}`, true, true);
+    addCandidate(`${LIVE_BACKEND_URL}/api/movies/catalog?v=${bust}`, true, true);
+
+    for (const base of remoteBases) {
+      addCandidate(`${base}/movies-seed.json?v=${bust}`, true, false);
+    }
+
+    // 3. Frozen local fallback only if all live remote backends fail
+    addCandidate(`/movies-seed.json?v=${bust}`, !isLocalHostOrigin, false);
+    if (origin) {
+      addCandidate(`${origin}/movies-seed.json?v=${bust}`, !isLocalHostOrigin, false);
+    }
+
+    for (const candidate of candidates) {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), candidate.isRemote ? 6500 : 2500) : null;
       try {
-        const resp = await fetch(url, {
+        const resp = await fetch(candidate.url, {
           cache: 'no-store',
           headers: {
             'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'Pragma': 'no-cache',
+            Pragma: 'no-cache',
           },
+          ...(controller ? { signal: controller.signal } : {}),
         });
-        if (!resp.ok) continue;
+        if (!resp.ok) {
+          if (candidate.isRemote) {
+            console.warn('[MovieHub Sync Diag] Catalog API non-OK response:', {
+              url: candidate.url,
+              status: resp.status,
+            });
+          }
+          continue;
+        }
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (ct && !ct.includes('json') && !ct.includes('text/plain') && !ct.includes('application/octet-stream')) {
+          continue;
+        }
         const data = await resp.json();
-        if (Array.isArray(data) && data.length > 0) {
-          const parsed = data
-            .map((m: any) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
-            .filter(
-              (m: any) =>
-                m &&
-                m.id &&
-                m.published !== false &&
-                hasPlayableContent(m) &&
-                !isMovieDeleted(m.id, m.title, m.originalTitle)
-            );
-          if (parsed.length > 0) {
-            return parsed;
+        if (Array.isArray(data)) {
+          const parsed = filterAndNormalizeCatalogItems(data);
+          // Treat an authoritative /api/movies/catalog response (even []) as canonical so deleted items are never resurrected by old backups
+          if (parsed.length > 0 || candidate.isCatalogApi) {
+            console.info('[MovieHub Sync Diag] Catalog API response success:', {
+              url: candidate.url,
+              status: resp.status,
+              fromRemote: candidate.isRemote,
+              receivedCount: parsed.length,
+            });
+            return { items: parsed, fromRemote: candidate.isRemote, sourceUrl: candidate.url };
           }
         }
-      } catch {}
+      } catch (err: any) {
+        if (candidate.isRemote) {
+          console.warn('[MovieHub Sync Diag] Catalog API fetch error:', {
+            url: candidate.url,
+            error: err?.message || String(err),
+          });
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
   } catch {}
 
-  return bundled;
+  console.warn('[MovieHub Sync Diag] Using bundled seed catalog fallback:', {
+    count: bundled.length,
+  });
+  return { items: bundled, fromRemote: false, sourceUrl: 'bundled_seed' };
+}
+
+export async function fetchSeedCatalogJson(): Promise<MovieData[]> {
+  const res = await fetchRemoteSeedCatalogResult();
+  return res.items;
 }
 
 export async function fetchMergedMoviesCatalog(): Promise<MovieData[]> {
-  const [seedList, firestoreList, idbList] = await Promise.all([
-    fetchSeedCatalogJson(),
-    (async () => {
+  const [seedRes, firestoreRes, idbList] = await Promise.all([
+    fetchRemoteSeedCatalogResult(),
+    (async (): Promise<{ items: MovieData[]; fromServer: boolean }> => {
       try {
         let snapshot;
+        let fromServer = true;
         try {
           snapshot = await getDocsFromServer(collection(db, COLLECTION_NAME));
         } catch {
+          fromServer = false;
           snapshot = await getDocs(collection(db, COLLECTION_NAME));
         }
-        return snapshot.docs
+        const items = snapshot.docs
           .map(
             (d) =>
               normalizeSeriesSeasons(
@@ -457,33 +549,57 @@ export async function fetchMergedMoviesCatalog(): Promise<MovieData[]> {
             (m) =>
               m &&
               m.id &&
+              m.published !== false &&
               hasPlayableContent(m) &&
+              !isBeforeCatalogWipe(m) &&
               !isMovieDeleted(m.id, m.title, m.originalTitle)
           );
-      } catch {
-        return [] as MovieData[];
+        console.info('[MovieHub Sync Diag] fetchMergedMoviesCatalog Firestore result:', {
+          fromServer,
+          count: items.length,
+        });
+        return { items, fromServer };
+      } catch (err: any) {
+        console.warn('[MovieHub Sync Diag] fetchMergedMoviesCatalog Firestore error:', err?.code || err?.message || err);
+        return { items: [] as MovieData[], fromServer: false };
       }
     })(),
     getCatalogFromIdb(),
   ]);
 
   const merged = new Map<string, MovieData>();
-  seedList
-    .filter((m) => hasPlayableContent(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
-    .forEach((m) => merged.set(m.id, m));
+  // Apply lower-priority caches first, then overwrite/upgrade with live remote server & Firestore server records
+  if (!seedRes.fromRemote) {
+    seedRes.items
+      .filter((m) => hasPlayableContent(m) && !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
+      .forEach((m) => merged.set(m.id, m));
+  }
   idbList
-    .filter((m) => hasPlayableContent(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
-    .forEach((m) => merged.set(m.id, mergeFreshMovieRecords(merged.get(m.id), m)));
-  firestoreList
-    .filter((m) => hasPlayableContent(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
-    .forEach((m) => merged.set(m.id, mergeFreshMovieRecords(merged.get(m.id), m)));
+    .filter((m) => hasPlayableContent(m) && !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
+    .forEach((m) => merged.set(m.id, mergeFreshMovieRecords(merged.get(m.id), m, false)));
+  if (seedRes.fromRemote) {
+    seedRes.items
+      .filter((m) => hasPlayableContent(m) && !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
+      .forEach((m) => merged.set(m.id, mergeFreshMovieRecords(merged.get(m.id), m, true)));
+  }
+  firestoreRes.items
+    .filter((m) => hasPlayableContent(m) && !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
+    .forEach((m) =>
+      merged.set(m.id, mergeFreshMovieRecords(merged.get(m.id), m, firestoreRes.fromServer))
+    );
 
   const sorted = sortMoviesList<MovieData>(
-    Array.from(merged.values()).filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
+    Array.from(merged.values()).filter(
+      (m) => !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)
+    )
   );
   if (sorted.length > 0) {
     saveLocalMovies(sorted);
     return sorted;
+  }
+  if (seedRes.fromRemote && firestoreRes.fromServer) {
+    saveLocalMovies([]);
+    return [];
   }
   return sortMoviesList(getLocalMovies());
 }
@@ -507,6 +623,7 @@ export async function fetchMoviesFromFirestore(): Promise<MovieData[]> {
         (m) =>
           m.published !== false &&
           hasPlayableContent(m) &&
+          !isBeforeCatalogWipe(m) &&
           !isMovieDeleted(m.id, m.title, m.originalTitle)
       );
     const movies = sortMoviesList<MovieData>(rawMovies);
@@ -603,17 +720,28 @@ export async function deleteMovieFromFirestore(id: string, title?: string): Prom
 
 const STORAGE_KEY = 'movie_portal_movies_v5';
 
-// Immediate startup purge of deleted items
+// Immediate startup purge of pre-wipe & individually deleted items (preserves auth, watch history, my list, downloads)
 if (typeof window !== 'undefined') {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const cleaned = parsed.filter((m: any) => m && !isMovieDeleted(m.id, m.title, m.originalTitle));
-        if (cleaned.length !== parsed.length) {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
-          void saveCatalogToIdb(cleaned);
+    const appliedEpoch = localStorage.getItem(CATALOG_WIPE_STORAGE_KEY);
+    if (appliedEpoch !== String(CATALOG_WIPE_EPOCH_MS)) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+      localStorage.removeItem('movie_portal_movies');
+      localStorage.removeItem('movie_portal_movies_v2');
+      localStorage.setItem(CATALOG_WIPE_STORAGE_KEY, String(CATALOG_WIPE_EPOCH_MS));
+      void saveCatalogToIdb([]);
+    } else {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const cleaned = parsed.filter(
+            (m: any) => m && !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)
+          );
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+            void saveCatalogToIdb(cleaned);
+          }
         }
       }
     }
@@ -637,10 +765,16 @@ function countQualitiesTotal(m?: Partial<MovieData> | null): number {
   return Object.values(m.videoQualities).filter((u) => Boolean(String(u || '').trim())).length;
 }
 
-export function mergeFreshMovieRecords(existing: MovieData | undefined, incoming: MovieData): MovieData {
+export function mergeFreshMovieRecords(
+  existing: MovieData | undefined,
+  incoming: MovieData,
+  preferIncoming = false
+): MovieData {
   if (!existing) return incoming;
   const existingUpdated = getTimestampMs(existing.updatedAt) || getTimestampMs(existing.createdAt) || 0;
   const incomingUpdated = getTimestampMs(incoming.updatedAt) || getTimestampMs(incoming.createdAt) || 0;
+  const existingHasTitle = Boolean(String(existing.title || '').trim());
+  const incomingHasTitle = Boolean(String(incoming.title || '').trim());
   const existingEps = countEpisodesTotal(existing);
   const incomingEps = countEpisodesTotal(incoming);
   const existingQuals = countQualitiesTotal(existing);
@@ -650,14 +784,27 @@ export function mergeFreshMovieRecords(existing: MovieData | undefined, incoming
     String(incoming.qualityBadge || '').toUpperCase() === 'HD';
 
   const pickIncoming =
-    incomingUpgradedHd ||
-    incomingEps > existingEps ||
-    incomingQuals > existingQuals ||
-    incomingUpdated > existingUpdated ||
-    (!hasRealPoster(existing.posterUrl) && hasRealPoster(incoming.posterUrl));
+    (!existingHasTitle && incomingHasTitle) ||
+    (incomingHasTitle &&
+      (incomingUpgradedHd ||
+        incomingEps > existingEps ||
+        incomingQuals > existingQuals ||
+        incomingUpdated > existingUpdated ||
+        (preferIncoming &&
+          incomingUpdated >= existingUpdated &&
+          incomingEps >= existingEps &&
+          incomingQuals >= existingQuals) ||
+        (!hasRealPoster(existing.posterUrl) && hasRealPoster(incoming.posterUrl))));
 
   const base = pickIncoming ? incoming : existing;
   const other = pickIncoming ? existing : incoming;
+
+  const pickNonEmpty = <T>(primary: T, fallback: T): T => {
+    if (primary !== undefined && primary !== null && String(primary).trim() !== '') {
+      return primary;
+    }
+    return fallback;
+  };
 
   const bestPoster = hasRealPoster(base.posterUrl)
     ? base.posterUrl
@@ -679,16 +826,173 @@ export function mergeFreshMovieRecords(existing: MovieData | undefined, incoming
     ...(base.videoQualities && typeof base.videoQualities === 'object' ? base.videoQualities : {}),
   };
 
+  const baseSeasons = Array.isArray(base.seasons) && base.seasons.length > 0 ? base.seasons : other.seasons;
+
   return {
+    ...other,
     ...base,
+    title: pickNonEmpty(base.title, other.title),
+    originalTitle: pickNonEmpty(base.originalTitle, other.originalTitle),
+    streamingUrl: pickNonEmpty(base.streamingUrl, other.streamingUrl),
+    displayCategory: pickNonEmpty(base.displayCategory, other.displayCategory),
+    originalCategory: pickNonEmpty(base.originalCategory, other.originalCategory),
+    contentType: pickNonEmpty(base.contentType, other.contentType),
+    language: pickNonEmpty(base.language, other.language),
+    genre: pickNonEmpty(base.genre, other.genre),
+    releaseYear: base.releaseYear || other.releaseYear,
+    runtime: pickNonEmpty(base.runtime, other.runtime),
+    duration: base.duration || other.duration,
+    rating: base.rating ?? other.rating,
+    qualityBadge: pickNonEmpty(base.qualityBadge, other.qualityBadge),
+    published: incoming.published !== false && existing.published !== false ? true : base.published,
     posterUrl: bestPoster,
     backdropUrl: bestBackdrop,
+    ...(baseSeasons ? { seasons: baseSeasons } : {}),
     ...(base.imdbId || other.imdbId ? { imdbId: base.imdbId || other.imdbId } : {}),
     ...(base.description || other.description ? { description: base.description || other.description } : {}),
     ...(Object.keys(mergedQualities).length > 0 ? { videoQualities: mergedQualities } : {}),
     ...(preservedTgDate ? { telegramDateMs: preservedTgDate } : {}),
     ...(bestUpdated > 0 ? { updatedAt: bestUpdated } : {}),
   };
+}
+
+let lastReconcileAttemptMs = 0;
+
+/**
+ * When an authenticated Admin uses the Web App, automatically sync any missing or newer
+ * Telegram/seed catalog items from `/api/movies/catalog` into Firestore `/movies`
+ * so Android APK users reading Firestore directly stay in sync without exposing Admin SDK credentials.
+ */
+export async function reconcileCatalogToFirestoreIfAdmin(
+  catalogMovies: MovieData[],
+  isAdmin: boolean
+): Promise<number> {
+  if (typeof window === 'undefined' || !isAdmin || !Array.isArray(catalogMovies) || catalogMovies.length === 0) {
+    return 0;
+  }
+  if (!isFirestoreWriteAllowed()) return 0;
+  const now = Date.now();
+  if (now - lastReconcileAttemptMs < 60_000) return 0;
+  lastReconcileAttemptMs = now;
+
+  try {
+    const snap = await getDocsFromServer(collection(db, COLLECTION_NAME)).catch(() => null);
+    if (!snap) return 0;
+
+    const existingMap = new Map<string, MovieData>();
+    snap.docs.forEach((d) => {
+      existingMap.set(d.id, { id: d.id, ...d.data() } as MovieData);
+    });
+
+    const candidates = [...catalogMovies]
+      .filter((m) => m && m.id && m.published !== false && hasPlayableContent(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
+      .sort((a, b) => {
+        const bT = Math.max(getTimestampMs(b.updatedAt), getTimestampMs(b.telegramDateMs), getTimestampMs(b.createdAt));
+        const aT = Math.max(getTimestampMs(a.updatedAt), getTimestampMs(a.telegramDateMs), getTimestampMs(a.createdAt));
+        return bT - aT;
+      });
+
+    const toSync: MovieData[] = [];
+    for (const item of candidates) {
+      const ex = existingMap.get(item.id);
+      if (!ex) {
+        toSync.push(item);
+      } else {
+        const exUpdated = getTimestampMs(ex.updatedAt) || getTimestampMs(ex.createdAt) || 0;
+        const inUpdated = getTimestampMs(item.updatedAt) || getTimestampMs(item.createdAt) || 0;
+        const exEps = countEpisodesTotal(ex);
+        const inEps = countEpisodesTotal(item);
+        const exBadge = String(ex.qualityBadge || '').toUpperCase();
+        const inBadge = String(item.qualityBadge || '').toUpperCase();
+        if (
+          inEps > exEps ||
+          (exBadge === 'HDTC' && inBadge === 'HD') ||
+          inUpdated > exUpdated + 5000
+        ) {
+          toSync.push(item);
+        }
+      }
+      if (toSync.length >= 25) break;
+    }
+
+    if (toSync.length === 0) return 0;
+
+    let synced = 0;
+    for (const movie of toSync) {
+      if (!isFirestoreWriteAllowed()) break;
+      const normalized = normalizeSeriesSeasons(normalizeMoviePosters(movie) as MovieData);
+      const res = await guardedFirestoreWrite(() =>
+        setDoc(doc(db, COLLECTION_NAME, normalized.id), { ...normalized, published: true }, { merge: true })
+      );
+      if (res.ok) {
+        synced++;
+      } else if (res.quotaExhausted) {
+        break;
+      } else {
+        // Permission denied or network issue - stop hammering
+        break;
+      }
+    }
+
+    if (synced > 0) {
+      console.info('[MovieHub Sync Diag] Admin Firestore catalog reconciliation pushed items:', synced);
+      touchCatalogSyncMarker(toSync[0].id, 'admin_reconcile').catch(() => {});
+    }
+    return synced;
+  } catch {
+    return 0;
+  }
+}
+
+let lastPurgeAttemptMs = 0;
+
+/**
+ * When an authenticated Admin opens the app, physically remove any pre-wipe Firestore
+ * movie/series documents (< CATALOG_WIPE_EPOCH_MS) while obeying firestore.rules.
+ */
+export async function purgePreWipeFirestoreMoviesIfAdmin(isAdmin: boolean): Promise<number> {
+  if (typeof window === 'undefined' || !isAdmin || CATALOG_WIPE_EPOCH_MS <= 0) return 0;
+  if (!isFirestoreWriteAllowed()) return 0;
+  const now = Date.now();
+  if (now - lastPurgeAttemptMs < 60_000) return 0;
+  lastPurgeAttemptMs = now;
+
+  try {
+    const snap = await getDocsFromServer(collection(db, COLLECTION_NAME)).catch(() => null);
+    if (!snap || snap.empty) return 0;
+
+    let deleted = 0;
+    for (const d of snap.docs) {
+      if (!isFirestoreWriteAllowed()) break;
+      const data = { id: d.id, ...d.data() };
+      if (isBeforeCatalogWipe(data)) {
+        const res = await guardedFirestoreWrite(() => deleteDoc(doc(db, COLLECTION_NAME, d.id)));
+        if (res.ok) {
+          deleted++;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (deleted > 0) {
+      console.info('[MovieHub Sync Diag] Purged pre-wipe Firestore movies/series:', deleted);
+      await guardedFirestoreWrite(() =>
+        setDoc(
+          doc(db, 'app_config', 'catalog_sync'),
+          {
+            updatedAt: Date.now(),
+            clearedAtMs: CATALOG_WIPE_EPOCH_MS,
+            action: 'delete_all',
+          },
+          { merge: true }
+        )
+      ).catch(() => {});
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
 }
 
 export function getLocalMovies(): MovieData[] {
@@ -702,6 +1006,7 @@ export function getLocalMovies(): MovieData[] {
               m.id &&
               m.published !== false &&
               hasPlayableContent(m) &&
+              !isBeforeCatalogWipe(m) &&
               !isMovieDeleted(m.id, m.title, m.originalTitle)
           )
       : [];
@@ -722,6 +1027,7 @@ export function getLocalMovies(): MovieData[] {
                 m.id &&
                 m.published !== false &&
                 hasPlayableContent(m) &&
+                !isBeforeCatalogWipe(m) &&
                 !isMovieDeleted(m.id, m.title, m.originalTitle)
             );
         }
@@ -730,17 +1036,19 @@ export function getLocalMovies(): MovieData[] {
 
     const map = new Map<string, MovieData>();
     seedItems.forEach((m) => {
-      if (!isMovieDeleted(m.id, m.title, m.originalTitle)) {
+      if (!isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)) {
         map.set(m.id, m);
       }
     });
     cached.forEach((m) => {
-      if (isMovieDeleted(m.id, m.title, m.originalTitle)) return;
+      if (isBeforeCatalogWipe(m) || isMovieDeleted(m.id, m.title, m.originalTitle)) return;
       map.set(m.id, mergeFreshMovieRecords(map.get(m.id), m));
     });
 
     const combined = sortMoviesList(
-      Array.from(map.values()).filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
+      Array.from(map.values()).filter(
+        (m) => !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)
+      )
     );
     try {
       const json = JSON.stringify(combined);
@@ -752,7 +1060,7 @@ export function getLocalMovies(): MovieData[] {
   } catch {
     return Array.isArray(BUNDLED_SEED_CATALOG)
       ? (BUNDLED_SEED_CATALOG as MovieData[]).filter(
-          (m) => hasPlayableContent(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)
+          (m) => hasPlayableContent(m) && !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)
         )
       : [];
   }

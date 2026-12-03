@@ -9,16 +9,14 @@ import {
   CheckCircle2,
   MoreVertical,
   ChevronRight,
-  ChevronDown,
   Star,
   Film,
   Tv,
-  Volume2,
-  Check,
   X,
   Trash2,
   Loader2,
 } from 'lucide-react';
+import SeriesEpisodesSection from './SeriesEpisodesSection';
 import DownloadOptionsModal from './DownloadOptionsModal';
 import CastCrewPage, {
   CastMemberItem,
@@ -49,7 +47,7 @@ import {
   parseDurationToSeconds,
 } from '../utils/duration';
 import { resolveEpisodePlaybackDurationSec } from '../utils/playerHelpers';
-import { isEpisodeNewActive, getEpisodeDisplayLabel } from '../services/movieStorage';
+import { getEpisodeDisplayLabel } from '../services/movieStorage';
 import {
   DEFAULT_MOVIE_PALETTE,
   extractPosterPalette,
@@ -151,8 +149,6 @@ export default function MovieDetailsModal({
 
   const [activeSeasonIndex, setActiveSeasonIndex] = useState(initialSeasonIndex);
   const [selectedEpisodeIdx, setSelectedEpisodeIdx] = useState<number>(initialEpisodeIndex);
-  const [isSeasonDropdownOpen, setIsSeasonDropdownOpen] = useState(false);
-  const [isAudioDropdownOpen, setIsAudioDropdownOpen] = useState(false);
   const [selectedLanguage, setSelectedLanguage] = useState<string>(
     () => getAppPreferences().preferredLanguage || 'Hindi'
   );
@@ -267,8 +263,6 @@ export default function MovieDetailsModal({
       const clampedEpIdx = Math.max(0, Math.min(initialEpisodeIndex, maxEIdx));
       setActiveSeasonIndex(clampedSeasonIdx);
       setSelectedEpisodeIdx(clampedEpIdx);
-      setIsSeasonDropdownOpen(false);
-      setIsAudioDropdownOpen(false);
       setProbedMovieDurationSec(0);
       setProbedEpisodeDurations({});
       setShowDownloadModal(false);
@@ -723,10 +717,6 @@ export default function MovieDetailsModal({
           background: `linear-gradient(180deg, rgb(${palette.topFadeRgb}) 0%, rgb(${palette.midBgRgb}) 52%, rgb(${palette.bottomBgRgb}) 100%)`,
           willChange: 'transform, opacity',
         }}
-        onClick={() => {
-          if (isSeasonDropdownOpen) setIsSeasonDropdownOpen(false);
-          if (isAudioDropdownOpen) setIsAudioDropdownOpen(false);
-        }}
       >
         {/* Toast Notification */}
         {toastMessage && (
@@ -1093,176 +1083,31 @@ export default function MovieDetailsModal({
             </div>
           )}
 
-          {/* Series Season & Episode Selector (kept strictly before Cast & Crew so page ends after Ratings & Reviews) */}
-          {isSeries && (
-            <div className="px-4 sm:px-6 pt-5 space-y-3">
-              <div className="border-t border-white/10 pt-4 flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <Tv size={16} className="text-white/90" />
-                  <h2 className="text-[15px] sm:text-base font-bold text-white">
-                    Episodes
-                  </h2>
-                </div>
-
-                {hasRealSeasons && (
-                  <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                    {availableLanguages.length > 1 && (
-                      <div className="relative">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsAudioDropdownOpen((prev) => !prev);
-                            setIsSeasonDropdownOpen(false);
-                          }}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white cursor-pointer"
-                        >
-                          <Volume2 size={13} className="text-white/75" />
-                          <span>{selectedLanguage}</span>
-                          <ChevronDown size={13} />
-                        </button>
-
-                        {isAudioDropdownOpen && (
-                          <div className="absolute right-0 top-full mt-1.5 w-40 max-h-56 overflow-y-auto bg-[#16161a] border border-white/15 rounded-xl shadow-2xl z-40 py-1">
-                            {availableLanguages.map((lang) => (
-                              <button
-                                key={lang}
-                                type="button"
-                                onClick={() => {
-                                  setSelectedLanguage(lang);
-                                  setIsAudioDropdownOpen(false);
-                                  showToast(`Audio set to ${lang}`);
-                                }}
-                                className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center justify-between cursor-pointer ${
-                                  selectedLanguage === lang
-                                    ? 'bg-white/10 text-white'
-                                    : 'text-neutral-300 hover:bg-white/5'
-                                }`}
-                              >
-                                <span>{lang}</span>
-                                {selectedLanguage === lang && <Check size={13} />}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsSeasonDropdownOpen((prev) => !prev);
-                          setIsAudioDropdownOpen(false);
-                        }}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        <span>{selectedSeasonLabel}</span>
-                        <ChevronDown size={13} />
-                      </button>
-
-                      {isSeasonDropdownOpen && (
-                        <div className="absolute right-0 top-full mt-1.5 w-44 max-h-60 overflow-y-auto bg-[#16161a] border border-white/15 rounded-xl shadow-2xl z-40 py-1">
-                          {seasonsList.map((season: any, idx: number) => {
-                            const sNum = season.seasonNumber || idx + 1;
-                            return (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() => {
-                                  setActiveSeasonIndex(idx);
-                                  setSelectedEpisodeIdx(0);
-                                  setIsSeasonDropdownOpen(false);
-                                }}
-                                className={`w-full px-3.5 py-2 text-left text-xs font-semibold flex items-center justify-between cursor-pointer ${
-                                  safeSeasonIndex === idx
-                                    ? 'bg-white/10 text-white'
-                                    : 'text-neutral-300 hover:bg-white/5'
-                                }`}
-                              >
-                                <span>Season {String(sNum).padStart(2, '0')}</span>
-                                <span className="text-[11px] text-neutral-400">
-                                  {season.episodes?.length || 0} EP
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {hasRealSeasons && episodeList.length > 0 && (
-                <div className="space-y-2">
-                  {episodeList.map((ep: any, eIdx: number) => {
-                    const epNumLabel = getEpisodeDisplayLabel(ep, eIdx, true);
-                    const isSelected = primaryEpIdx === eIdx;
-                    const epUrl = String(ep?.streamUrl || '').trim();
-                    const probedEpSec = epUrl ? probedEpisodeDurations[epUrl] || 0 : 0;
-                    const epDurationSec =
-                      probedEpSec > 0 ? probedEpSec : resolveEpisodePlaybackDurationSec(ep, probedEpSec);
-                    const epHumanDuration =
-                      epDurationSec > 0
-                        ? formatHumanDuration(null, epDurationSec)
-                        : formatHumanDuration(ep?.duration, 0);
-                    const isNew = isEpisodeNewActive(ep);
-
-                    return (
-                      <div
-                        key={eIdx}
-                        onClick={() => setSelectedEpisodeIdx(eIdx)}
-                        className={`w-full rounded-xl p-2.5 border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                          isSelected
-                            ? 'bg-white/15 border-white/40'
-                            : 'bg-black/25 border-white/10 hover:border-white/25'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <div
-                            className={`min-w-[38px] h-9 px-2 rounded-lg text-xs font-extrabold flex items-center justify-center flex-shrink-0 ${
-                              isSelected ? 'bg-white text-black' : 'bg-white/10 text-white/85'
-                            }`}
-                          >
-                            E{epNumLabel}
-                          </div>
-                          <div className="min-w-0 flex-1 text-left">
-                            <div className="flex items-center gap-2">
-                              <p className="text-xs sm:text-sm font-bold text-white truncate">
-                                {ep?.title?.trim() || `Episode ${epNumLabel}`}
-                              </p>
-                              {isNew && (
-                                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-red-600 text-white flex-shrink-0">
-                                  NEW
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-white/60 mt-0.5 truncate">
-                              S{String(currentSeason?.seasonNumber || safeSeasonIndex + 1).padStart(2, '0')} • E{epNumLabel}
-                              {epHumanDuration ? ` • ${epHumanDuration}` : ''}
-                            </p>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedEpisodeIdx(eIdx);
-                            startPlayback(safeSeasonIndex, eIdx);
-                          }}
-                          className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 cursor-pointer ${
-                            isSelected ? 'bg-white text-black' : 'bg-white/15 text-white hover:bg-white/25'
-                          }`}
-                          aria-label={`Play Episode ${epNumLabel}`}
-                        >
-                          <Play size={14} className="fill-current ml-0.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+          {/* Premium Netflix-Style Series Episodes Section */}
+          {isSeries && hasRealSeasons && (
+            <div className="px-4 sm:px-6 pt-5">
+              <SeriesEpisodesSection
+                movie={movie}
+                seasonsList={seasonsList}
+                activeSeasonIndex={safeSeasonIndex}
+                activeEpisodeIndex={primaryEpIdx}
+                probedEpisodeDurations={probedEpisodeDurations}
+                availableLanguages={availableLanguages}
+                selectedLanguage={selectedLanguage}
+                onSelectLanguage={(lang) => {
+                  setSelectedLanguage(lang);
+                  showToast(`Audio set to ${lang}`);
+                }}
+                onBrowseSeasonChange={(sIdx) => {
+                  setActiveSeasonIndex(sIdx);
+                  setSelectedEpisodeIdx(0);
+                }}
+                onSelectEpisode={(sIdx, eIdx) => {
+                  setActiveSeasonIndex(sIdx);
+                  setSelectedEpisodeIdx(eIdx);
+                  startPlayback(sIdx, eIdx);
+                }}
+              />
             </div>
           )}
 

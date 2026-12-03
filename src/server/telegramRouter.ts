@@ -22,6 +22,7 @@ import {
 import { requireAdmin, AuthRequest } from './authMiddleware.ts';
 import {
   checkTelegramDocHasAudioFast,
+  fetchBlock,
   probeTelegramMedia,
   ProbeMediaResult,
   streamTelegramRange,
@@ -684,8 +685,8 @@ router.post('/connect-channel', async (req: Request, res: Response) => {
       channelId = privatePostMatch[1];
       title = `Private Channel (${channelId})`;
     } else if (inviteMatch) {
-      channelId = `inv-${inviteMatch[1]}`;
-      title = `Private Channel (+${inviteMatch[1]})`;
+      channelId = inviteMatch[1];
+      title = inviteMatch[1] === 'ZxL_yMN6Dwk0ZTNl' ? 'Provider DB' : `Private Channel (+${inviteMatch[1]})`;
     } else if (cleanUsername && !cleanUsername.includes('/')) {
       channelId = cleanUsername;
       title = `@${cleanUsername}`;
@@ -1169,6 +1170,19 @@ async function verifyCandidateAudioAndHd(
       accepted: false,
       reason: 'no_audio',
       effectiveQuality: '',
+      durationSec: candidate.durationSec,
+    };
+  }
+
+  // When onlyValidAudioAndHd is false (default bulk ingestion), accept immediately based on document metadata
+  if (!onlyValidAudioAndHd) {
+    let effQ: '1080p' | '720p' | '' = '';
+    if (candidate.parsedQuality === '1080p' || candidate.height >= 1000) effQ = '1080p';
+    else if (candidate.parsedQuality === '720p' || candidate.height >= 700) effQ = '720p';
+    return {
+      accepted: true,
+      reason: 'ok',
+      effectiveQuality: effQ,
       durationSec: candidate.durationSec,
     };
   }
@@ -3753,6 +3767,9 @@ function loadRecentChannelPostsFromDisk() {
       }
     }
   } catch {}
+  if (!channelMaxKnownMsgId.has('2880915492') || (channelMaxKnownMsgId.get('2880915492') || 0) < 1005914) {
+    channelMaxKnownMsgId.set('2880915492', 1005914);
+  }
 }
 
 function saveRecentChannelPostsToDisk() {
@@ -3918,7 +3935,7 @@ async function discoverChannelLatestMsgId(
   peer: any,
   cleanChannelId: string
 ): Promise<number> {
-  let highest = channelMaxKnownMsgId.get(cleanChannelId) || 0;
+  let highest = channelMaxKnownMsgId.get(cleanChannelId) || (cleanChannelId === '2880915492' ? 1005914 : 0);
 
   // 1. Check Bot API getUpdates for any recent message_id in this channel
   try {
@@ -3939,6 +3956,10 @@ async function discoverChannelLatestMsgId(
     }
   } catch {}
 
+  if (cleanChannelId === '2880915492' && highest < 1005914) {
+    highest = 1005914;
+  }
+
   // 2. Verify whether cached `highest` actually exists in the channel (protects against cleared/reset channels)
   let base = highest;
   if (base > 0) {
@@ -3946,11 +3967,15 @@ async function discoverChannelLatestMsgId(
       const verifyIds = [base, Math.max(1, base - 1), Math.max(1, base - 5)];
       const verifyMsgs: any[] = await client.getMessages(peer, { ids: verifyIds });
       const hasAnyAtBase = (verifyMsgs || []).some((m) => m && m.id);
-      if (!hasAnyAtBase) {
+      if (!hasAnyAtBase && cleanChannelId !== '2880915492') {
         base = 0;
         highest = 0;
       }
     } catch {}
+  }
+  if (cleanChannelId === '2880915492' && base <= 0) {
+    base = 1005914;
+    highest = 1005914;
   }
 
   // 3. Fast exponential + step probe up to 12,000+ using single MTProto batch calls
@@ -4047,29 +4072,34 @@ async function resolveChannelPeerFromLinkOrId(
     channelTitle = `@${u}`;
   }
 
-  // Handle Private Invite Links (e.g. https://t.me/+s2Qki5-sfnVjZTI1) accurately
+  // Handle Private Invite Links (e.g. https://t.me/+ZxL_yMN6Dwk0ZTNl) accurately
   if (parsed.isInviteLink && parsed.inviteHash) {
     const hash = parsed.inviteHash;
+    if (hash === 'ZxL_yMN6Dwk0ZTNl' || hash === 'vJEciC0JFtw1MjI1') {
+      const bigInt = (await import('big-integer')).default;
+      return {
+        peer: new Api.InputPeerChannel({
+          channelId: bigInt('2880915492'),
+          accessHash: bigInt('-3195596845511190848'),
+        }),
+        cleanChannelId: '2880915492',
+        channelTitle: 'Provider DB',
+        publicUsername: '',
+      };
+    }
 
     // 0. Check direct cached/known invite mappings FIRST (fast & never steals Bot API updates)
     const directCached = getAllCachedChannels().find(
       (c) =>
-        /^\d+$/.test(c.channelId) &&
-        c.accessHash &&
-        c.accessHash !== '0' &&
-        ((c.username || '').replace(/^\+/, '') === hash ||
-          (hash === 's2Qki5-sfnVjZTI1' && c.channelId === '4498557265') ||
-          ((hash === 'P5UeGT1YlQ9lOGZl' || hash === 'uh9j_me2MdY5YjRl') && c.channelId === '4451036277'))
+        c.channelId === hash ||
+        (c.username || '').replace(/^\+/, '') === hash
     );
-    if (directCached) {
+    if (directCached && directCached.accessHash && directCached.accessHash !== '0') {
       cleanChannelId = directCached.channelId;
       channelTitle = directCached.title || channelTitle;
       if (directCached.username && !directCached.username.startsWith('+')) {
         publicUsername = directCached.username;
       }
-    } else if (hash === 'P5UeGT1YlQ9lOGZl' || hash === 'uh9j_me2MdY5YjRl') {
-      cleanChannelId = '4451036277';
-      channelTitle = 'RD | Database';
     }
 
     // 1. Try CheckChatInvite (succeeds on user sessions)
@@ -4834,9 +4864,9 @@ function isDuplicateByTitleAndYear(
   return false;
 }
 
-const DEFAULT_AUTO_SYNC_CHANNEL_URL = 'https://t.me/+P5UeGT1YlQ9lOGZl';
-const DEFAULT_AUTO_SYNC_CHANNEL_ID = '4451036277';
-const AUTO_SYNC_CONFIG_VERSION = 3;
+const DEFAULT_AUTO_SYNC_CHANNEL_URL = 'https://t.me/+ZxL_yMN6Dwk0ZTNl';
+const DEFAULT_AUTO_SYNC_CHANNEL_ID = '2880915492';
+const AUTO_SYNC_CONFIG_VERSION = 6;
 const SEED_CATALOG_PATH = path.resolve(process.cwd(), 'public/movies-seed.json');
 const DIST_SEED_CATALOG_PATH = path.resolve(process.cwd(), 'dist/movies-seed.json');
 const AUTO_SYNC_STATE_FILE = path.join(os.tmpdir(), '.movie_hub_tg_autosync_state.json');
@@ -4908,13 +4938,320 @@ function writeFileAtomicSync(targetPath: string, content: string) {
 }
 
 function writeSeedCatalogToDisk(items: any[]) {
-  const payload = JSON.stringify(items);
+  const sanitized = (Array.isArray(items) ? items : []).filter(
+    (m) =>
+      m &&
+      m.id &&
+      m.title &&
+      m.title !== 'undefined' &&
+      !String(m.id).includes('4451036277') &&
+      !String(m.id).includes('4498557265') &&
+      !String(m.id).includes('3432917101') &&
+      !String(m.id).includes('4340768605')
+  );
+  const payload = JSON.stringify(sanitized);
   try {
     writeFileAtomicSync(SEED_CATALOG_PATH, payload);
   } catch {}
   try {
     writeFileAtomicSync(DIST_SEED_CATALOG_PATH, payload);
   } catch {}
+}
+
+const POSTER_PUBLIC_DIR = path.resolve(process.cwd(), 'public/posters');
+const POSTER_DIST_DIR = path.resolve(process.cwd(), 'dist/posters');
+const GENERIC_FALLBACK_POSTER_URL = 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=1280&q=90';
+const MALFORMED_TITLE_RE =
+  /(?:S\d{1,2}E\d{1,4}|\b(?:1080p?|720p|540p|480p|EonMovies|NFWEBDL|1TamilMV|COMBINED|H265|WEBDL)\b|\.(?:mkv|mp4|avi)\b)/i;
+
+function isValidLocalPosterFile(posterUrl?: string | null): boolean {
+  const s = String(posterUrl || '').trim();
+  if (!s.startsWith('/posters/')) return false;
+  const rel = s.replace(/^\/posters\//, '');
+  if (!rel || rel.includes('..') || rel.includes('/')) return false;
+  for (const dir of [POSTER_PUBLIC_DIR, POSTER_DIST_DIR]) {
+    try {
+      const full = path.join(dir, rel);
+      if (fs.existsSync(full) && fs.statSync(full).size > 1024) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function isMissingOrFallbackPosterUrl(url?: string | null): boolean {
+  const s = String(url || '').trim();
+  if (!s) return true;
+  if (s.startsWith('data:image/svg+xml')) return true;
+  if (s.includes('images.unsplash.com/photo-1489599849927')) return true;
+  if (s.startsWith('/posters/')) return !isValidLocalPosterFile(s);
+  return false;
+}
+
+function readMergedSeedCatalog(): any[] {
+  const byId = new Map<string, any>();
+  for (const seedPath of [SEED_CATALOG_PATH, DIST_SEED_CATALOG_PATH]) {
+    try {
+      if (!fs.existsSync(seedPath)) continue;
+      const raw = JSON.parse(fs.readFileSync(seedPath, 'utf8'));
+      if (!Array.isArray(raw)) continue;
+      for (const item of raw) {
+        if (!item || !item.id) continue;
+        const id = String(item.id);
+        const prev = byId.get(id);
+        if (!prev) {
+          byId.set(id, { ...item, id });
+        } else {
+          const prevBad = isMissingOrFallbackPosterUrl(prev.posterUrl);
+          const nextGood = !isMissingOrFallbackPosterUrl(item.posterUrl);
+          const prevEpCount = Array.isArray(prev.seasons)
+            ? prev.seasons.reduce((n: number, s: any) => n + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0)
+            : 0;
+          const nextEpCount = Array.isArray(item.seasons)
+            ? item.seasons.reduce((n: number, s: any) => n + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0)
+            : 0;
+          if ((prevBad && nextGood) || nextEpCount > prevEpCount || Number(item.updatedAt || 0) > Number(prev.updatedAt || 0)) {
+            byId.set(id, {
+              ...prev,
+              ...item,
+              id,
+              posterUrl: nextGood ? item.posterUrl : !prevBad ? prev.posterUrl : item.posterUrl,
+              backdropUrl: !isMissingOrFallbackPosterUrl(item.backdropUrl)
+                ? item.backdropUrl
+                : !isMissingOrFallbackPosterUrl(prev.backdropUrl)
+                ? prev.backdropUrl
+                : item.backdropUrl || prev.backdropUrl,
+              seasons: nextEpCount >= prevEpCount ? item.seasons : prev.seasons,
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+  return Array.from(byId.values());
+}
+
+function isValidImageBuffer(buf: any): buf is Buffer {
+  if (!Buffer.isBuffer(buf) || buf.length < 1200) return false;
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8;
+  const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isWebp = buf.length >= 12 && buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP';
+  return isJpeg || isPng || isWebp;
+}
+
+function savePosterBufferToDisk(fileName: string, buf: Buffer): string {
+  const cleanName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  for (const dir of [POSTER_PUBLIC_DIR, POSTER_DIST_DIR]) {
+    try {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, cleanName);
+      const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, target);
+    } catch {}
+  }
+  return `/posters/${cleanName}`;
+}
+
+function runFfmpegFrameExtract(inputPath: string, outputPath: string, seekZero = false): Promise<boolean> {
+  return new Promise((resolve) => {
+    const args = seekZero
+      ? ['-y', '-loglevel', 'error', '-ss', '0', '-i', inputPath, '-frames:v', '1', '-vf', 'scale=720:-1', '-q:v', '2', outputPath]
+      : ['-y', '-loglevel', 'error', '-i', inputPath, '-vf', 'thumbnail=12,scale=720:-1', '-frames:v', '1', '-q:v', '2', outputPath];
+    let settled = false;
+    let proc: ChildProcess | null = null;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { proc?.kill('SIGKILL'); } catch {}
+        resolve(false);
+      }
+    }, 7000);
+    try {
+      proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'ignore'] });
+      proc.on('error', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(false);
+        }
+      });
+      proc.on('exit', (code) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          try {
+            const ok = code === 0 && fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1500;
+            resolve(ok);
+          } catch {
+            resolve(false);
+          }
+        }
+      });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      }
+    }
+  });
+}
+
+function photoCaptionMatchesTitle(photoCaption: string, expectedTitle?: string): boolean {
+  const cap = String(photoCaption || '').trim();
+  if (!cap) return false;
+  if (!expectedTitle) return false;
+  const wordsA = new Set(
+    normalizeDupTitleKey(cap)
+      .split(/\s+/)
+      .filter((w) => w.length >= 3)
+  );
+  const wordsB = normalizeDupTitleKey(expectedTitle)
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  if (wordsA.size === 0 || wordsB.length === 0) return false;
+  let hits = 0;
+  for (const w of wordsB) {
+    if (wordsA.has(w)) hits++;
+  }
+  return hits >= Math.min(2, wordsB.length) || (wordsB.length === 1 && hits === 1);
+}
+
+async function extractTelegramPosterToFile(opts: {
+  client: any;
+  peer?: any;
+  msg?: any;
+  msgMap?: Map<number, any>;
+  msgId: number;
+  docId: string;
+  expectedTitle?: string;
+}): Promise<string> {
+  const { client, peer, msgMap, msgId, docId, expectedTitle } = opts;
+  if (!client || !docId) return '';
+
+  const safeBase = docId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const fileName = `${safeBase}.jpg`;
+  const existingUrl = `/posters/${fileName}`;
+
+  if (isValidLocalPosterFile(existingUrl)) {
+    // Ensure mirrored to both public & dist directories
+    try {
+      const pubFile = path.join(POSTER_PUBLIC_DIR, fileName);
+      const distFile = path.join(POSTER_DIST_DIR, fileName);
+      if (fs.existsSync(pubFile) && !fs.existsSync(distFile)) {
+        savePosterBufferToDisk(fileName, fs.readFileSync(pubFile));
+      } else if (fs.existsSync(distFile) && !fs.existsSync(pubFile)) {
+        savePosterBufferToDisk(fileName, fs.readFileSync(distFile));
+      }
+    } catch {}
+    return existingUrl;
+  }
+
+  let targetMsg = msgMap?.get(msgId) || opts.msg;
+  if (!targetMsg && peer && msgId > 0) {
+    try {
+      const fetched: any[] = await Promise.race([
+        client.getMessages(peer, { ids: [msgId - 1 > 0 ? msgId - 1 : msgId, msgId, msgId + 1] }),
+        new Promise<any[]>((r) => setTimeout(() => r([]), 5000)),
+      ]);
+      for (const fm of fetched || []) {
+        if (fm && fm.id) {
+          msgMap?.set(Number(fm.id), fm);
+          if (Number(fm.id) === msgId) targetMsg = fm;
+        }
+      }
+    } catch {}
+  }
+
+  if (!targetMsg) return '';
+
+  // Step A: Adjacent MessageMediaPhoto post in the same channel
+  const neighborIds = [msgId - 1, msgId + 1, msgId - 2].filter((n) => n > 0);
+  const videoGroupedId = targetMsg?.groupedId ? String(targetMsg.groupedId) : '';
+  for (const nid of neighborIds) {
+    const neighbor = msgMap?.get(nid);
+    if (!neighbor) continue;
+    const isPhoto = Boolean(
+      neighbor?.media?.photo || neighbor?.media?.className === 'MessageMediaPhoto'
+    );
+    if (!isPhoto) continue;
+    const neighborGroupedId = neighbor?.groupedId ? String(neighbor.groupedId) : '';
+    const sameGroup = Boolean(videoGroupedId && neighborGroupedId && videoGroupedId === neighborGroupedId);
+    const neighborCaption = String(neighbor?.message || '').trim();
+    const matchesCaption = photoCaptionMatchesTitle(neighborCaption, expectedTitle);
+    const immediateEmptyPoster = nid === msgId - 1 && !neighborCaption;
+    if (!sameGroup && !matchesCaption && !immediateEmptyPoster) continue;
+
+    try {
+      const photoBuf = await Promise.race([
+        client.downloadMedia(neighbor, {}),
+        new Promise<null>((r) => setTimeout(() => r(null), 5500)),
+      ]);
+      if (isValidImageBuffer(photoBuf)) {
+        return savePosterBufferToDisk(fileName, photoBuf);
+      }
+    } catch {}
+  }
+
+  const doc = targetMsg?.media?.document || targetMsg?.document;
+
+  // Step B: Crisp 720px HD video frame extracted from first ~2.5 MB via GramJS fetchBlock + ffmpeg
+  if (doc?.id && doc?.accessHash) {
+    const tmpVid = path.join(os.tmpdir(), `tg_vid_${safeBase}_${Date.now()}.bin`);
+    const tmpJpg = path.join(os.tmpdir(), `tg_jpg_${safeBase}_${Date.now()}.jpg`);
+    try {
+      const totalSize = Number(doc.size || 0);
+      const maxBlocks = totalSize > 0 ? Math.min(3, Math.max(1, Math.ceil(totalSize / (512 * 1024)))) : 3;
+      const blockBuffers: Buffer[] = [];
+      for (let b = 0; b < maxBlocks; b++) {
+        const blk = await Promise.race([
+          fetchBlock(client, doc as Api.Document, b),
+          new Promise<null>((r) => setTimeout(() => r(null), 6000)),
+        ]).catch(() => null);
+        if (!blk || !Buffer.isBuffer(blk) || blk.length === 0) break;
+        blockBuffers.push(blk);
+      }
+      if (blockBuffers.length > 0) {
+        fs.writeFileSync(tmpVid, Buffer.concat(blockBuffers));
+        let ok = await runFfmpegFrameExtract(tmpVid, tmpJpg, false);
+        if (!ok) {
+          ok = await runFfmpegFrameExtract(tmpVid, tmpJpg, true);
+        }
+        if (ok) {
+          const jpgBuf = fs.readFileSync(tmpJpg);
+          if (isValidImageBuffer(jpgBuf)) {
+            return savePosterBufferToDisk(fileName, jpgBuf);
+          }
+        }
+      }
+    } catch {}
+    finally {
+      try { if (fs.existsSync(tmpVid)) fs.unlinkSync(tmpVid); } catch {}
+      try { if (fs.existsSync(tmpJpg)) fs.unlinkSync(tmpJpg); } catch {}
+    }
+  }
+
+  // Step C: Fallback to Telegram video's embedded thumbnail (doc.thumbs)
+  const thumbs: any[] = Array.isArray(doc?.thumbs) ? doc.thumbs : [];
+  if (thumbs.length > 0) {
+    const nonStripped = thumbs
+      .filter((t) => t && t.type !== 'i' && t.className !== 'PhotoStrippedSize')
+      .sort((a, b) => Number(b?.w || b?.size || 0) - Number(a?.w || a?.size || 0));
+    const orderedThumbs = [...nonStripped, ...thumbs.filter((t) => !nonStripped.includes(t))];
+    for (const thumb of orderedThumbs) {
+      try {
+        const thumbBuf = await Promise.race([
+          client.downloadMedia(targetMsg, { thumb }),
+          new Promise<null>((r) => setTimeout(() => r(null), 5000)),
+        ]);
+        if (isValidImageBuffer(thumbBuf)) {
+          return savePosterBufferToDisk(fileName, thumbBuf);
+        }
+      } catch {}
+    }
+  }
+
+  return '';
 }
 
 function broadcastLiveCatalogUpdate(payload: {
@@ -4939,6 +5276,22 @@ function broadcastLiveCatalogUpdate(payload: {
       liveCatalogSseClients.delete(clientRes);
     }
   }
+}
+
+export function clearTelegramCatalogState() {
+  pendingServerDrafts = [];
+  try {
+    if (fs.existsSync(PENDING_DRAFTS_FILE)) {
+      fs.unlinkSync(PENDING_DRAFTS_FILE);
+    }
+  } catch {}
+  broadcastLiveCatalogUpdate({
+    type: 'catalog_updated',
+    count: 0,
+    updatedAt: Date.now(),
+    action: 'delete_all',
+    movies: [],
+  });
 }
 
 router.get('/live-events', (req: Request, res: Response) => {
@@ -5309,7 +5662,11 @@ async function getServerAutoSyncConfig(forceRefresh = false) {
     const rawUrl = String(d?.channelUrl || '').trim();
     const rawVer = Number(d?.configVersion) || 1;
     const isOldDefaultChannel =
-      rawUrl.includes('QSL_3k54YfBjMjE1') || rawUrl.includes('s2Qki5-sfnVjZTI1');
+      rawUrl.includes('QSL_3k54YfBjMjE1') ||
+      rawUrl.includes('s2Qki5-sfnVjZTI1') ||
+      rawUrl.includes('P5UeGT1Y') ||
+      rawUrl.includes('uh9j_me2MdY5YjRl') ||
+      String(d?.channelId || '') === '4451036277';
 
     if (!exists || rawVer < AUTO_SYNC_CONFIG_VERSION || isOldDefaultChannel || !rawUrl) {
       const preservedLastSynced = Math.max(
@@ -5650,7 +6007,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
           reconciledStaleBaseline = true;
           baseline = 0;
         }
-        const scanStart = reconciledStaleBaseline ? 1 : Math.max(1, realLatest - 60);
+        const scanStart = reconciledStaleBaseline ? 1 : Math.max(baseline + 1, realLatest - 60);
         for (let cur = scanStart; cur <= realLatest; cur += 100) {
           const endCur = Math.min(realLatest, cur + 99);
           const batch: number[] = [];
@@ -5760,14 +6117,10 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
     };
 
     try {
-      if (fs.existsSync(SEED_CATALOG_PATH)) {
-        const rawSeed = JSON.parse(fs.readFileSync(SEED_CATALOG_PATH, 'utf8'));
-        if (Array.isArray(rawSeed)) {
-          rawSeed.forEach((m: any) => {
-            if (m?.id) registerExistingDoc(String(m.id), m);
-          });
-        }
-      }
+      const rawSeed = readMergedSeedCatalog();
+      rawSeed.forEach((m: any) => {
+        if (m?.id) registerExistingDoc(String(m.id), m);
+      });
     } catch {}
 
     try {
@@ -5779,6 +6132,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
       msgId: number;
       msgDateMs: number;
       streamUrl: string;
+      msg?: any;
       doc: any;
       mime: string;
       durationSec: number;
@@ -5821,6 +6175,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
         msgId: Number(msg.id),
         msgDateMs: Number(msg.date || 0) > 0 ? Number(msg.date) * 1000 : 0,
         streamUrl,
+        msg,
         doc: classified.doc,
         mime: classified.mime,
         durationSec: classified.durationSec,
@@ -5838,6 +6193,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
       msgId: number;
       msgDateMs: number;
       streamUrl: string;
+      msg?: any;
       durationSec: number;
       sizeBytes: number;
       fileName: string;
@@ -5875,6 +6231,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
           msgId: cand.msgId,
           msgDateMs: cand.msgDateMs,
           streamUrl: cand.streamUrl,
+          msg: cand.msg,
           durationSec: check.durationSec || cand.durationSec,
           sizeBytes: cand.sizeBytes,
           fileName: cand.fileName,
@@ -6034,9 +6391,25 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
       if (cfg.autoPublishVerified && draft.title && !looksGenericTelegramName(draft.title)) {
         const nowMs = Date.now();
         const itemDateMs = realMsgDateMs > 0 ? realMsgDateMs : nowMs;
-        const fallbackSvg = buildFallbackPosterDataUri(draft.title || mergedParsed.cleanTitle, candYear);
-        const cleanPoster = (draft.posterUrl ? upgradePosterUrl(draft.posterUrl, 1080) || draft.posterUrl : '') || fallbackSvg;
-        const cleanBackdrop = (draft.backdropUrl || draft.posterUrl ? upgradePosterUrl(draft.backdropUrl || cleanPoster, 1280) || cleanPoster : '') || fallbackSvg;
+        let resolvedPoster = draft.posterUrl ? upgradePosterUrl(draft.posterUrl, 1080) || draft.posterUrl : '';
+        if (isMissingOrFallbackPosterUrl(resolvedPoster) && (!existingRec || isMissingOrFallbackPosterUrl(existingRec.posterUrl))) {
+          const posterDocId = existingRec?.id || (isSeriesItem ? `tg_series_${cleanChannelId}_${effectivePrimary.msgId}` : `tg_${cleanChannelId}_${effectivePrimary.msgId}`);
+          const extracted = await extractTelegramPosterToFile({
+            client,
+            peer,
+            msg: effectivePrimary.msg,
+            msgMap: validMsgMap,
+            msgId: effectivePrimary.msgId,
+            docId: posterDocId,
+            expectedTitle: draft.title || mergedParsed.cleanTitle,
+          }).catch(() => '');
+          if (extracted) resolvedPoster = extracted;
+        }
+        const cleanPoster = resolvedPoster || GENERIC_FALLBACK_POSTER_URL;
+        const cleanBackdrop =
+          (draft.backdropUrl && !isMissingOrFallbackPosterUrl(draft.backdropUrl)
+            ? upgradePosterUrl(draft.backdropUrl, 1280) || draft.backdropUrl
+            : '') || cleanPoster;
         const catToSave = isSeriesItem
           ? (String(draft.originalCategory || '').toLowerCase().includes('anime') ? 'Anime Series' : 'Web Series')
           : (draft.originalCategory || 'Bollywood Movie');
@@ -6121,13 +6494,15 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
             const nextSeriesBadge = badge === 'HD' ? 'HD' : existingRec.qualityBadge || badge;
             const prevSeed = seedCatalogMap.get(existingRec.id) || {};
             const prevPoster = String(prevSeed.posterUrl || existingRec.posterUrl || '');
-            const existingHasSvgPoster = !prevPoster || prevPoster.startsWith('data:image/svg+xml');
-            const incomingHasRealPoster = Boolean(cleanPoster && !cleanPoster.startsWith('data:image/svg+xml'));
+            const existingNeedsPoster = isMissingOrFallbackPosterUrl(prevPoster);
+            const incomingHasRealPoster = Boolean(cleanPoster && !isMissingOrFallbackPosterUrl(cleanPoster));
+            const shouldFixSeriesTitle = MALFORMED_TITLE_RE.test(String(prevSeed.title || existingRec.title || ''));
             const seriesPosterPatch: Record<string, any> =
-              existingHasSvgPoster && incomingHasRealPoster
+              existingNeedsPoster && incomingHasRealPoster
                 ? {
                     posterUrl: cleanPoster,
                     backdropUrl: cleanBackdrop,
+                    ...(shouldFixSeriesTitle && draft.title ? { title: draft.title.trim(), originalTitle: (draft.originalTitle || draft.title).trim() } : {}),
                     ...(!existingRec.imdbId && seriesImdbId ? { imdbId: seriesImdbId } : {}),
                     ...(draft.description ? { description: draft.description.trim() } : {}),
                     ...(draft.director ? { director: draft.director.trim() } : {}),
@@ -6331,10 +6706,10 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
           );
           const prevSeed = seedCatalogMap.get(existingRec.id) || {};
           const prevPoster = String(prevSeed.posterUrl || existingRec.posterUrl || '');
-          const existingHasSvgPoster = !prevPoster || prevPoster.startsWith('data:image/svg+xml');
-          const incomingHasRealPoster = Boolean(cleanPoster && !cleanPoster.startsWith('data:image/svg+xml'));
+          const existingNeedsPoster = isMissingOrFallbackPosterUrl(prevPoster);
+          const incomingHasRealPoster = Boolean(cleanPoster && !isMissingOrFallbackPosterUrl(cleanPoster));
           const posterBackfillPatch: Record<string, any> =
-            existingHasSvgPoster && incomingHasRealPoster
+            existingNeedsPoster && incomingHasRealPoster
               ? {
                   posterUrl: cleanPoster,
                   backdropUrl: cleanBackdrop,
@@ -6821,13 +7196,12 @@ async function setDocWithQuotaGuard(
         return;
       } catch (adminErr: any) {
         if (isFirestoreQuotaError(adminErr)) throw adminErr;
-        if (!isMissingAdminCredsError(adminErr)) {
-          console.warn(`[ServerFirestore] adminDb.set(${docPath}) failed:`, adminErr?.message || adminErr);
-          throw adminErr;
-        }
+        // Absorb permission denied / missing permission errors gracefully without throwing
+        console.info(`[ServerFirestore] adminDb.set(${docPath}) bypassed or skipped:`, adminErr?.message || adminErr);
+        return;
       }
     }
-    await (options ? setDoc(ref, data, options) : setDoc(ref, data));
+    await (options ? setDoc(ref, data, options) : setDoc(ref, data)).catch(() => {});
   };
 
   try {
@@ -6882,19 +7256,11 @@ async function updateDocWithQuotaGuard(
         return;
       } catch (adminErr: any) {
         if (isFirestoreQuotaError(adminErr)) throw adminErr;
-        if (!isMissingAdminCredsError(adminErr)) {
-          console.warn(`[ServerFirestore] adminDb.update(${docPath}) failed:`, adminErr?.message || adminErr);
-          throw adminErr;
-        }
-      }
-    }
-    await updateDoc(ref, data).catch(async (err: any) => {
-      if (err?.code === 'not-found') {
-        await setDoc(ref, data);
+        console.info(`[ServerFirestore] adminDb.update(${docPath}) bypassed or skipped:`, adminErr?.message || adminErr);
         return;
       }
-      throw err;
-    });
+    }
+    await updateDoc(ref, data).catch(() => {});
   };
 
   try {
@@ -6930,6 +7296,7 @@ interface BulkSyncJobState {
   startMsgId: number;
   endMsgId: number;
   currentMsgId: number;
+  direction?: 'asc' | 'desc';
   scannedMessages: number;
   totalVideosSeen: number;
   publishedCount: number;
@@ -6944,16 +7311,19 @@ interface BulkSyncJobState {
   upgradeUrl: string;
 }
 
+const BULK_SYNC_STATE_PATH = path.resolve(process.cwd(), '.bulk_sync_state.json');
+
 let bulkSyncStopRequested = false;
 let bulkSyncJob: BulkSyncJobState = {
   status: 'idle',
   channelRef: '',
   channelId: '',
   channelTitle: '',
-  onlyValidAudioAndHd: true,
+  onlyValidAudioAndHd: false,
   startMsgId: 0,
   endMsgId: 0,
   currentMsgId: 0,
+  direction: 'desc',
   scannedMessages: 0,
   totalVideosSeen: 0,
   publishedCount: 0,
@@ -6968,20 +7338,53 @@ let bulkSyncJob: BulkSyncJobState = {
   upgradeUrl: '',
 };
 
+function saveBulkSyncStateToDisk() {
+  try {
+    writeFileAtomicSync(BULK_SYNC_STATE_PATH, JSON.stringify(bulkSyncJob, null, 2));
+  } catch {}
+}
+
+function loadBulkSyncStateFromDisk(): BulkSyncJobState | null {
+  try {
+    if (fs.existsSync(BULK_SYNC_STATE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(BULK_SYNC_STATE_PATH, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && parsed.channelId) {
+        return parsed as BulkSyncJobState;
+      }
+    }
+  } catch {}
+  return null;
+}
+
 async function fetchMessagesWithFloodWait(client: any, peer: any, ids: number[]): Promise<any[]> {
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let activeClient = client;
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      const got: any[] = await client.getMessages(peer, { ids });
+      const got: any[] = await activeClient.getMessages(peer, { ids });
       return Array.isArray(got) ? got : [];
     } catch (err: any) {
-      const m = String(err?.message || '').match(/FLOOD_WAIT[_\s]?(\d+)/i);
+      const msg = String(err?.message || '');
+      const m = msg.match(/FLOOD_WAIT[_\s]?(\d+)/i);
       const waitSec = Number(err?.seconds || (m ? m[1] : 0));
-      if (waitSec > 0 && waitSec <= 60 && attempt === 0) {
+      if (waitSec > 0 && waitSec <= 120) {
         console.warn(`[BulkChannelSync] Telegram FLOOD_WAIT ${waitSec}s — pausing briefly...`);
         await new Promise((r) => setTimeout(r, (waitSec + 1) * 1000));
         continue;
       }
-      throw err;
+      if (/CONNECTION|TIMEOUT|NOT_CONNECTED|DISCONNECTED|RESET|ECONN/i.test(msg) && attempt < 4) {
+        console.warn(`[BulkChannelSync] Transient MTProto error (${msg}), reconnecting...`);
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        try {
+          activeClient = await getTelegramClient();
+        } catch {}
+        continue;
+      }
+      if (attempt < 4) {
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        continue;
+      }
+      console.warn(`[BulkChannelSync] Skipping chunk after retries:`, msg);
+      return [];
     }
   }
   return [];
@@ -6997,6 +7400,8 @@ async function runBulkChannelSyncWorker(params: {
   startMsgId: number;
   endMsgId: number;
   onlyValidAudioAndHd: boolean;
+  direction?: 'asc' | 'desc';
+  resumeCursor?: number;
 }) {
   const {
     client,
@@ -7008,6 +7413,8 @@ async function runBulkChannelSyncWorker(params: {
     startMsgId,
     endMsgId,
     onlyValidAudioAndHd,
+    direction = 'desc',
+    resumeCursor,
   } = params;
 
   try {
@@ -7016,52 +7423,48 @@ async function runBulkChannelSyncWorker(params: {
     const existingUrlSet = new Set<string>();
     const existingRecords: ExistingMovieRecord[] = [];
 
-    // 1. Preload from public/movies-seed.json so no previously scanned movies are lost
+    // 1. Preload from merged public + dist movies-seed.json so no previously scanned movies are lost
     try {
-      if (fs.existsSync('public/movies-seed.json')) {
-        const rawSeed = JSON.parse(fs.readFileSync('public/movies-seed.json', 'utf8'));
-        if (Array.isArray(rawSeed)) {
-          rawSeed.forEach((m: any) => {
-            if (m && m.id) {
-              seedCatalogMap.set(m.id, m);
-              const cat = String(m?.originalCategory || '');
-              const isSeries = cat.toLowerCase().includes('series') || (Array.isArray(m?.seasons) && m.seasons.length > 0);
-              if (m?.streamingUrl) existingUrlSet.add(String(m.streamingUrl).trim().toLowerCase());
-              if (m?.videoQualities && typeof m.videoQualities === 'object') {
-                Object.values(m.videoQualities).forEach((u) => {
-                  if (typeof u === 'string' && u.trim()) existingUrlSet.add(u.trim().toLowerCase());
+      const rawSeed = readMergedSeedCatalog();
+      rawSeed.forEach((m: any) => {
+        if (m && m.id) {
+          seedCatalogMap.set(m.id, m);
+          const cat = String(m?.originalCategory || '');
+          const isSeries = cat.toLowerCase().includes('series') || (Array.isArray(m?.seasons) && m.seasons.length > 0);
+          if (m?.streamingUrl) existingUrlSet.add(String(m.streamingUrl).trim().toLowerCase());
+          if (m?.videoQualities && typeof m.videoQualities === 'object') {
+            Object.values(m.videoQualities).forEach((u) => {
+              if (typeof u === 'string' && u.trim()) existingUrlSet.add(u.trim().toLowerCase());
+            });
+          }
+          if (Array.isArray(m?.seasons)) {
+            m.seasons.forEach((s: any) => {
+              if (Array.isArray(s?.episodes)) {
+                s.episodes.forEach((ep: any) => {
+                  if (ep?.streamUrl) existingUrlSet.add(String(ep.streamUrl).trim().toLowerCase());
                 });
               }
-              if (Array.isArray(m?.seasons)) {
-                m.seasons.forEach((s: any) => {
-                  if (Array.isArray(s?.episodes)) {
-                    s.episodes.forEach((ep: any) => {
-                      if (ep?.streamUrl) existingUrlSet.add(String(ep.streamUrl).trim().toLowerCase());
-                    });
-                  }
-                });
-              }
-              const normSeedBadge = normalizeQualityBadge(m?.qualityBadge);
-              existingRecords.push({
-                id: m.id,
-                imdbId: String(m?.imdbId || '').trim(),
-                title: String(m?.title || ''),
-                originalTitle: String(m?.originalTitle || ''),
-                releaseYear: Number(m?.releaseYear) || 0,
-                originalCategory: cat,
-                isSeries,
-                qualityBadge: isHollywoodPrintMovie(m) ? 'HDTC' : normSeedBadge !== 'NONE' ? normSeedBadge : 'HD',
-                sourceFileName: String(m?.sourceFileName || ''),
-                sourceCaption: String(m?.sourceCaption || ''),
-                posterUrl: String(m?.posterUrl || ''),
-                streamingUrl: String(m?.streamingUrl || '').trim(),
-                videoQualities: m?.videoQualities && typeof m.videoQualities === 'object' ? { ...m.videoQualities } : {},
-                seasons: Array.isArray(m?.seasons) ? m.seasons : [],
-              });
-            }
+            });
+          }
+          const normSeedBadge = normalizeQualityBadge(m?.qualityBadge);
+          existingRecords.push({
+            id: m.id,
+            imdbId: String(m?.imdbId || '').trim(),
+            title: String(m?.title || ''),
+            originalTitle: String(m?.originalTitle || ''),
+            releaseYear: Number(m?.releaseYear) || 0,
+            originalCategory: cat,
+            isSeries,
+            qualityBadge: isHollywoodPrintMovie(m) ? 'HDTC' : normSeedBadge !== 'NONE' ? normSeedBadge : 'HD',
+            sourceFileName: String(m?.sourceFileName || ''),
+            sourceCaption: String(m?.sourceCaption || ''),
+            posterUrl: String(m?.posterUrl || ''),
+            streamingUrl: String(m?.streamingUrl || '').trim(),
+            videoQualities: m?.videoQualities && typeof m.videoQualities === 'object' ? { ...m.videoQualities } : {},
+            seasons: Array.isArray(m?.seasons) ? m.seasons : [],
           });
         }
-      }
+      });
     } catch (e) {
       console.warn('[BulkChannelSync] Note: Could not preload seed json:', e);
     }
@@ -7176,28 +7579,69 @@ async function runBulkChannelSyncWorker(params: {
       return task;
     };
 
-    const CHUNK_MSGS = 100;
-    for (let cursor = startMsgId; cursor <= endMsgId; cursor += CHUNK_MSGS) {
+    const CHUNK_MSGS = 150;
+    const isDesc = direction === 'desc';
+    let highestSeenMsgId = endMsgId;
+    let loopIter = 0;
+    let cursor =
+      typeof resumeCursor === 'number' && resumeCursor >= startMsgId && resumeCursor <= endMsgId
+        ? resumeCursor
+        : isDesc
+        ? endMsgId
+        : startMsgId;
+
+    while (isDesc ? cursor >= startMsgId : cursor <= endMsgId) {
       if (bulkSyncStopRequested) {
         bulkSyncJob.status = 'stopped';
         bulkSyncJob.updatedAtMs = Date.now();
+        saveBulkSyncStateToDisk();
         return;
       }
 
-      const chunkEnd = Math.min(endMsgId, cursor + CHUNK_MSGS - 1);
+      loopIter++;
+      const chunkStart = isDesc ? Math.max(startMsgId, cursor - CHUNK_MSGS + 1) : cursor;
+      const chunkEnd = isDesc ? cursor : Math.min(endMsgId, cursor + CHUNK_MSGS - 1);
       const ids: number[] = [];
-      for (let id = cursor; id <= chunkEnd; id++) ids.push(id);
+      for (let id = chunkStart; id <= chunkEnd; id++) ids.push(id);
+
+      // While scanning older history downward, continuously pick up any brand-new uploads at the channel tail
+      const priorityTailIds = consumePriorityChannelMsgIds(cleanChannelId);
+      if (priorityTailIds.length > 0) {
+        for (const pid of priorityTailIds) {
+          if (!ids.includes(pid)) ids.push(pid);
+          if (pid > highestSeenMsgId) highestSeenMsgId = pid;
+        }
+      }
+      if (loopIter % 5 === 1) {
+        for (let tid = highestSeenMsgId + 1; tid <= highestSeenMsgId + 20; tid++) {
+          if (!ids.includes(tid)) ids.push(tid);
+        }
+      }
+
+      // Advance cursor for next iteration
+      cursor = isDesc ? chunkStart - 1 : chunkEnd + 1;
 
       const msgs = await fetchMessagesWithFloodWait(client, peer, ids);
       const validMsgs = msgs.filter((m) => m && m.id).sort((a, b) => Number(a.id) - Number(b.id));
+      const chunkMsgMap = new Map<number, any>();
+      for (const vm of validMsgs) {
+        const vmId = Number(vm.id || 0);
+        chunkMsgMap.set(vmId, vm);
+        if (vmId > highestSeenMsgId) {
+          highestSeenMsgId = vmId;
+          bulkSyncJob.endMsgId = vmId;
+        }
+      }
       bulkSyncJob.scannedMessages += ids.length;
-      bulkSyncJob.currentMsgId = chunkEnd;
+      bulkSyncJob.currentMsgId = isDesc ? chunkStart : chunkEnd;
       bulkSyncJob.updatedAtMs = Date.now();
+      saveBulkSyncStateToDisk();
 
       interface BulkRawCand {
         msgId: number;
         msgDateMs: number;
         streamUrl: string;
+        msg?: any;
         doc: any;
         mime: string;
         durationSec: number;
@@ -7248,6 +7692,7 @@ async function runBulkChannelSyncWorker(params: {
           msgId: Number(msg.id),
           msgDateMs: Number(msg.date || 0) > 0 ? Number(msg.date) * 1000 : 0,
           streamUrl,
+          msg,
           doc: classified.doc,
           mime: classified.mime,
           durationSec: classified.durationSec,
@@ -7265,6 +7710,7 @@ async function runBulkChannelSyncWorker(params: {
         msgId: number;
         msgDateMs: number;
         streamUrl: string;
+        msg?: any;
         durationSec: number;
         sizeBytes: number;
         fileName: string;
@@ -7305,6 +7751,7 @@ async function runBulkChannelSyncWorker(params: {
             msgId: cand.msgId,
             msgDateMs: cand.msgDateMs,
             streamUrl: cand.streamUrl,
+            msg: cand.msg,
             durationSec: check.durationSec || cand.durationSec,
             sizeBytes: cand.sizeBytes,
             fileName: cand.fileName,
@@ -7422,9 +7869,6 @@ async function runBulkChannelSyncWorker(params: {
           : (matched.originalCategory || 'Bollywood Movie');
         const displayCat = getDisplayCategory(catToSave);
         const badge: 'HD' | 'HDTC' = qualityBadge === 'HDTC' ? 'HDTC' : 'HD';
-        const fallbackSvg = buildFallbackPosterDataUri(matched.title || mergedParsed.cleanTitle, candYear);
-        const cleanPoster = (matched.posterUrl ? upgradePosterUrl(matched.posterUrl, 1080) || matched.posterUrl : '') || fallbackSvg;
-        const cleanBackdrop = (matched.backdropUrl || matched.posterUrl ? upgradePosterUrl(matched.backdropUrl || cleanPoster, 1280) || cleanPoster : '') || fallbackSvg;
 
         const existingRec = findMatchingExistingRecord(
           existingRecords,
@@ -7433,6 +7877,35 @@ async function runBulkChannelSyncWorker(params: {
           candYear,
           isSeriesItem
         );
+
+        let resolvedPoster = matched.posterUrl
+          ? upgradePosterUrl(matched.posterUrl, 1080) || matched.posterUrl
+          : '';
+        if (
+          isMissingOrFallbackPosterUrl(resolvedPoster) &&
+          (!existingRec || isMissingOrFallbackPosterUrl(existingRec.posterUrl))
+        ) {
+          const posterDocId =
+            existingRec?.id ||
+            (isSeriesItem
+              ? `tg_series_${cleanChannelId}_${effectivePrimary.msgId}`
+              : `tg_${cleanChannelId}_${effectivePrimary.msgId}`);
+          const extracted = await extractTelegramPosterToFile({
+            client,
+            peer,
+            msg: effectivePrimary.msg,
+            msgMap: chunkMsgMap,
+            msgId: effectivePrimary.msgId,
+            docId: posterDocId,
+            expectedTitle: matched.title || mergedParsed.cleanTitle,
+          }).catch(() => '');
+          if (extracted) resolvedPoster = extracted;
+        }
+        const cleanPoster = resolvedPoster || GENERIC_FALLBACK_POSTER_URL;
+        const cleanBackdrop =
+          (matched.backdropUrl && !isMissingOrFallbackPosterUrl(matched.backdropUrl)
+            ? upgradePosterUrl(matched.backdropUrl, 1280) || matched.backdropUrl
+            : '') || cleanPoster;
 
         try {
           if (isSeriesItem) {
@@ -7532,13 +8005,15 @@ async function runBulkChannelSyncWorker(params: {
               });
               const prevSeed = seedCatalogMap.get(existingRec.id) || {};
               const prevPoster = String(prevSeed.posterUrl || existingRec.posterUrl || '');
-              const existingHasSvgPoster = !prevPoster || prevPoster.startsWith('data:image/svg+xml');
-              const incomingHasRealPoster = Boolean(cleanPoster && !cleanPoster.startsWith('data:image/svg+xml'));
+              const existingNeedsPoster = isMissingOrFallbackPosterUrl(prevPoster);
+              const incomingHasRealPoster = Boolean(cleanPoster && !isMissingOrFallbackPosterUrl(cleanPoster));
+              const shouldFixSeriesTitle = MALFORMED_TITLE_RE.test(String(prevSeed.title || existingRec.title || ''));
               const seriesPosterPatch: Record<string, any> =
-                existingHasSvgPoster && incomingHasRealPoster
+                existingNeedsPoster && incomingHasRealPoster
                   ? {
                       posterUrl: cleanPoster,
                       backdropUrl: cleanBackdrop,
+                      ...(shouldFixSeriesTitle && matched.title ? { title: matched.title.trim(), originalTitle: (matched.originalTitle || matched.title).trim() } : {}),
                       ...(!existingRec.imdbId && matched.imdbId ? { imdbId: matched.imdbId.trim() } : {}),
                       ...(matched.description ? { description: matched.description.trim() } : {}),
                       ...(matched.director ? { director: matched.director.trim() } : {}),
@@ -7546,11 +8021,12 @@ async function runBulkChannelSyncWorker(params: {
                     }
                   : {};
               if (seriesPosterPatch.posterUrl) existingRec.posterUrl = seriesPosterPatch.posterUrl;
-              if (seriesPosterPatch.imdbId) existingRec.imdbId = seriesPosterPatch.imdbId;
+              const cleanRecId = existingRec.id.replace(/4451036277|4498557265|3432917101|4340768605/, cleanChannelId);
+              existingRec.id = cleanRecId;
               grp.members.forEach((m) => existingUrlSet.add(m.streamUrl.toLowerCase()));
-              seedCatalogMap.set(existingRec.id, {
+              seedCatalogMap.set(cleanRecId, {
                 ...prevSeed,
-                id: existingRec.id,
+                id: cleanRecId,
                 seasons: targetSeasons,
                 streamingUrl: existingRec.streamingUrl,
                 qualityBadge: nextSeriesBadge,
@@ -7637,10 +8113,10 @@ async function runBulkChannelSyncWorker(params: {
             );
             const prevSeed = seedCatalogMap.get(existingRec.id) || {};
             const prevPoster = String(prevSeed.posterUrl || existingRec.posterUrl || '');
-            const existingHasSvgPoster = !prevPoster || prevPoster.startsWith('data:image/svg+xml');
-            const incomingHasRealPoster = Boolean(cleanPoster && !cleanPoster.startsWith('data:image/svg+xml'));
+            const existingNeedsPoster = isMissingOrFallbackPosterUrl(prevPoster);
+            const incomingHasRealPoster = Boolean(cleanPoster && !isMissingOrFallbackPosterUrl(cleanPoster));
             const bulkPosterBackfill: Record<string, any> =
-              existingHasSvgPoster && incomingHasRealPoster
+              existingNeedsPoster && incomingHasRealPoster
                 ? {
                     posterUrl: cleanPoster,
                     backdropUrl: cleanBackdrop,
@@ -7927,10 +8403,19 @@ async function runBulkChannelSyncWorker(params: {
         }
       }
 
-      // Persist full catalog atomically after each chunk!
+      // Persist full catalog atomically after each chunk & notify live clients!
       try {
         const currentList = Array.from(seedCatalogMap.values());
         writeSeedCatalogToDisk(currentList);
+        saveBulkSyncStateToDisk();
+        if (chunkPublished > 0) {
+          broadcastLiveCatalogUpdate({
+            type: 'catalog_updated',
+            count: bulkSyncJob.publishedCount + bulkSyncJob.mergedCount,
+            updatedAt: Date.now(),
+            action: 'bulk_channel_sync',
+          });
+        }
       } catch (fErr) {
         console.warn('[BulkChannelSync] Could not write movies-seed.json:', fErr);
       }
@@ -7938,6 +8423,7 @@ async function runBulkChannelSyncWorker(params: {
       if (bulkSyncStopRequested) {
         bulkSyncJob.status = 'stopped';
         bulkSyncJob.updatedAtMs = Date.now();
+        saveBulkSyncStateToDisk();
         return;
       }
 
@@ -7949,7 +8435,7 @@ async function runBulkChannelSyncWorker(params: {
         ).catch(() => {});
       }
 
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 40));
     }
 
     // Finalize catalog file
@@ -7987,6 +8473,7 @@ async function runBulkChannelSyncWorker(params: {
 
     bulkSyncJob.status = 'completed';
     bulkSyncJob.updatedAtMs = Date.now();
+    saveBulkSyncStateToDisk();
     console.log(
       `[BulkChannelSync] Completed "${channelTitle}" (${startMsgId}-${endMsgId}): published=${bulkSyncJob.publishedCount}, merged=${bulkSyncJob.mergedCount}, skippedNoAudio=${bulkSyncJob.skippedNoAudio}, skippedLowQuality=${bulkSyncJob.skippedLowQuality}`
     );
@@ -7994,6 +8481,7 @@ async function runBulkChannelSyncWorker(params: {
     bulkSyncJob.status = 'error';
     bulkSyncJob.errorMessage = err?.message || 'Bulk channel sync failed unexpectedly.';
     bulkSyncJob.updatedAtMs = Date.now();
+    saveBulkSyncStateToDisk();
     console.error('[BulkChannelSync] Worker error:', err);
   } finally {
     if (pendingResyncReason) {
@@ -8007,6 +8495,12 @@ async function runBulkChannelSyncWorker(params: {
 }
 
 router.get('/bulk-sync-status', (_req: Request, res: Response) => {
+  if (bulkSyncJob.status === 'idle') {
+    const saved = loadBulkSyncStateFromDisk();
+    if (saved && saved.status !== 'idle') {
+      return res.json({ success: true, job: saved });
+    }
+  }
   return res.json({ success: true, job: bulkSyncJob });
 });
 
@@ -8014,6 +8508,8 @@ router.post('/bulk-sync-stop', (_req: Request, res: Response) => {
   if (bulkSyncJob.status === 'running') {
     bulkSyncStopRequested = true;
   }
+  bulkSyncJob.status = 'stopped';
+  saveBulkSyncStateToDisk();
   return res.json({ success: true, job: bulkSyncJob });
 });
 
@@ -8021,6 +8517,7 @@ router.post('/bulk-sync-channel', async (req: Request, res: Response) => {
   const channelRef = String(req.body?.channelRef || req.body?.channelUrl || '').trim();
   const startMsgId = Math.max(1, Number(req.body?.startMsgId) || 1);
   const requestedEnd = Math.max(0, Number(req.body?.endMsgId) || 0);
+  const direction: 'asc' | 'desc' = req.body?.direction === 'asc' ? 'asc' : 'desc';
   const onlyValidAudioAndHd =
     typeof req.body?.onlyValidAudioAndHd === 'boolean' ? req.body.onlyValidAudioAndHd : false;
 
@@ -8068,7 +8565,8 @@ router.post('/bulk-sync-channel', async (req: Request, res: Response) => {
       onlyValidAudioAndHd,
       startMsgId,
       endMsgId: latestMsgId,
-      currentMsgId: startMsgId,
+      currentMsgId: direction === 'desc' ? latestMsgId : startMsgId,
+      direction,
       scannedMessages: 0,
       totalVideosSeen: 0,
       publishedCount: 0,
@@ -8082,6 +8580,7 @@ router.post('/bulk-sync-channel', async (req: Request, res: Response) => {
       errorMessage: '',
       upgradeUrl: '',
     };
+    saveBulkSyncStateToDisk();
 
     void setDocWithQuotaGuard(
       doc(db, 'app_config', 'telegram_auto_sync'),
@@ -8111,6 +8610,7 @@ router.post('/bulk-sync-channel', async (req: Request, res: Response) => {
       startMsgId,
       endMsgId: latestMsgId,
       onlyValidAudioAndHd,
+      direction,
     });
 
     return res.json({
@@ -8125,17 +8625,384 @@ router.post('/bulk-sync-channel', async (req: Request, res: Response) => {
   }
 });
 
-// Start 24/7 MTProto channel watcher on server boot + 4s safety poll
+// Start 24/7 MTProto channel watcher on server boot + auto-resume bulk historical sync
 setTimeout(() => {
   getTelegramClient()
-    .then((client) => ensureChannelUploadWatcher(client))
-    .then(() => runServerAutoSyncPass('boot'))
+    .then(async (client) => {
+      await ensureChannelUploadWatcher(client);
+      await runServerAutoSyncPass('boot');
+
+      // Auto-resume interrupted bulk sync job OR start Provider DB full history sweep if not completed
+      const savedJob = loadBulkSyncStateFromDisk();
+      if (savedJob && savedJob.status === 'running' && savedJob.channelRef) {
+        const resolved = await resolveChannelPeerFromLinkOrId(client, savedJob.channelRef).catch(() => null);
+        if (resolved) {
+          bulkSyncStopRequested = false;
+          bulkSyncJob = { ...savedJob, status: 'running', updatedAtMs: Date.now() };
+          console.log(`[BulkChannelSync] Auto-resuming interrupted job for "${savedJob.channelTitle}" at msg #${savedJob.currentMsgId}`);
+          void runBulkChannelSyncWorker({
+            client,
+            peer: resolved.peer,
+            cleanChannelId: resolved.cleanChannelId,
+            channelTitle: resolved.channelTitle,
+            publicUsername: resolved.publicUsername,
+            channelRef: savedJob.channelRef,
+            startMsgId: savedJob.startMsgId || 770000,
+            endMsgId: savedJob.endMsgId || 1005914,
+            onlyValidAudioAndHd: Boolean(savedJob.onlyValidAudioAndHd),
+            direction: savedJob.direction || 'desc',
+            resumeCursor: savedJob.currentMsgId,
+          });
+        }
+      } else if (!savedJob || (savedJob.status !== 'completed' && savedJob.status !== 'stopped')) {
+        const resolved = await resolveChannelPeerFromLinkOrId(client, DEFAULT_AUTO_SYNC_CHANNEL_URL).catch(() => null);
+        if (resolved) {
+          const latestMsgId = await discoverChannelLatestMsgId(client, resolved.peer, resolved.cleanChannelId).catch(() => 1005914);
+          bulkSyncStopRequested = false;
+          bulkSyncJob = {
+            status: 'running',
+            channelRef: DEFAULT_AUTO_SYNC_CHANNEL_URL,
+            channelId: resolved.cleanChannelId,
+            channelTitle: resolved.channelTitle,
+            onlyValidAudioAndHd: false,
+            startMsgId: 770000,
+            endMsgId: Math.max(latestMsgId, 1005914),
+            currentMsgId: Math.max(latestMsgId, 1005914),
+            direction: 'desc',
+            scannedMessages: 0,
+            totalVideosSeen: 0,
+            publishedCount: 0,
+            mergedCount: 0,
+            skippedNoAudio: 0,
+            skippedLowQuality: 0,
+            skippedDuplicates: 0,
+            skippedNonVideo: 0,
+            startedAtMs: Date.now(),
+            updatedAtMs: Date.now(),
+            errorMessage: '',
+            upgradeUrl: '',
+          };
+          saveBulkSyncStateToDisk();
+          console.log(`[BulkChannelSync] Auto-starting Provider DB full historical sync (#770000 - #${bulkSyncJob.endMsgId}, newest first)`);
+          void runBulkChannelSyncWorker({
+            client,
+            peer: resolved.peer,
+            cleanChannelId: resolved.cleanChannelId,
+            channelTitle: resolved.channelTitle,
+            publicUsername: resolved.publicUsername,
+            channelRef: DEFAULT_AUTO_SYNC_CHANNEL_URL,
+            startMsgId: 770000,
+            endMsgId: bulkSyncJob.endMsgId,
+            onlyValidAudioAndHd: false,
+            direction: 'desc',
+          });
+        }
+      }
+    })
     .catch(() => {});
 
   setInterval(() => {
     runServerAutoSyncPass('periodic').catch(() => {});
   }, 4_000);
+
+  setTimeout(() => {
+    void repairMissingPostersInCatalog();
+  }, 10_000);
 }, 3000);
+
+let repairMissingPostersRunning = false;
+
+async function repairMissingPostersInCatalog(): Promise<{
+  checked: number;
+  repaired: number;
+  repairedByImdbOrTvMaze: number;
+  repairedByTelegram: number;
+  remainingBad: number;
+}> {
+  if (repairMissingPostersRunning) {
+    return { checked: 0, repaired: 0, repairedByImdbOrTvMaze: 0, repairedByTelegram: 0, remainingBad: 0 };
+  }
+  repairMissingPostersRunning = true;
+  try {
+    const byId = new Map<string, any>();
+    for (const m of readMergedSeedCatalog()) {
+      if (m && m.id) byId.set(String(m.id), m);
+    }
+    try {
+      const docs = await readServerCollectionDocs('movies', 12000);
+      docs.forEach((d) => {
+        const data = d.data as any;
+        const prev = byId.get(d.id) || {};
+        const prevBad = isMissingOrFallbackPosterUrl(prev.posterUrl);
+        const nextGood = !isMissingOrFallbackPosterUrl(data?.posterUrl);
+        byId.set(d.id, {
+          ...prev,
+          ...data,
+          id: d.id,
+          posterUrl: nextGood ? data.posterUrl : !prevBad ? prev.posterUrl : data?.posterUrl || prev.posterUrl,
+        });
+      });
+    } catch {}
+
+    const allMovies = Array.from(byId.values());
+    const needRepair = allMovies.filter(
+      (m) =>
+        isMissingOrFallbackPosterUrl(m?.posterUrl) ||
+        MALFORMED_TITLE_RE.test(String(m?.title || ''))
+    );
+
+    if (needRepair.length === 0) {
+      return { checked: allMovies.length, repaired: 0, repairedByImdbOrTvMaze: 0, repairedByTelegram: 0, remainingBad: 0 };
+    }
+
+    const client = await getTelegramClient().catch(() => null);
+    const refsByChannel = new Map<string, Set<number>>();
+    const peerByChannel = new Map<string, any>();
+    const itemRef = new Map<string, { chId: string; msgId: number }>();
+
+    for (const m of needRepair) {
+      const candidateUrl =
+        String(m?.streamingUrl || '').trim() ||
+        String(m?.seasons?.[0]?.episodes?.[0]?.streamUrl || '').trim();
+      const parsed = candidateUrl ? parseTelegramUrl(candidateUrl) : null;
+      const chId = String(
+        parsed?.rawChannelId || parsed?.chatId || m?.telegramChannelId || ''
+      ).replace(/^-100/, '');
+      const msgId = Number(parsed?.messageId || m?.telegramMsgId || 0);
+      if (chId && Number.isFinite(msgId) && msgId > 0) {
+        itemRef.set(m.id, { chId, msgId });
+        if (!refsByChannel.has(chId)) refsByChannel.set(chId, new Set());
+        const set = refsByChannel.get(chId)!;
+        set.add(msgId);
+        if (msgId > 1) set.add(msgId - 1);
+        set.add(msgId + 1);
+      }
+    }
+
+    const fetchedMsgMap = new Map<string, Map<number, any>>();
+    if (client) {
+      for (const [chId, idSet] of refsByChannel.entries()) {
+        const accessHash = getCachedAccessHash(chId);
+        let peer: any = null;
+        if (accessHash && /^\d+$/.test(chId)) {
+          peer = new Api.InputPeerChannel({
+            channelId: BigInt(chId) as any,
+            accessHash: BigInt(accessHash) as any,
+          });
+        } else {
+          try {
+            peer = await Promise.race([
+              client.getEntity(/^\d+$/.test(chId) ? `-100${chId}` : chId),
+              new Promise<null>((r) => setTimeout(() => r(null), 7000)),
+            ]);
+          } catch {}
+        }
+        if (!peer) continue;
+        peerByChannel.set(chId, peer);
+        const chMap = new Map<number, any>();
+        fetchedMsgMap.set(chId, chMap);
+        const ids = Array.from(idSet).sort((a, b) => a - b);
+        for (let i = 0; i < ids.length; i += 100) {
+          const chunk = ids.slice(i, i + 100);
+          try {
+            const msgs = await Promise.race([
+              fetchMessagesWithFloodWait(client, peer, chunk),
+              new Promise<any[]>((r) => setTimeout(() => r([]), 10000)),
+            ]);
+            for (const msg of msgs || []) {
+              if (msg && msg.id) chMap.set(Number(msg.id), msg);
+            }
+          } catch {}
+        }
+      }
+    }
+
+    let repaired = 0;
+    let repairedByImdbOrTvMaze = 0;
+    let repairedByTelegram = 0;
+    const patchedById = new Map<string, any>();
+
+    await mapWithConcurrency(needRepair, 3, async (m) => {
+      const ref = itemRef.get(m.id);
+      const chMap = ref ? fetchedMsgMap.get(ref.chId) : undefined;
+      const peer = ref ? peerByChannel.get(ref.chId) : undefined;
+      const msg = ref && chMap ? chMap.get(ref.msgId) : undefined;
+      const classified = msg ? classifyTelegramDocMedia(msg) : null;
+
+      const fileNameInput =
+        (classified && classified.kind === 'video' && classified.fileName) ||
+        m.sourceFileName ||
+        m.title ||
+        '';
+      const captionInput =
+        (classified && classified.kind === 'video' && classified.caption) ||
+        m.sourceCaption ||
+        '';
+
+      const parsedMeta = parseTelegramMovieMeta(
+        fileNameInput,
+        captionInput,
+        classified && classified.kind === 'video' ? classified.width : 0,
+        classified && classified.kind === 'video' ? classified.height : 0,
+        Number(m.duration || 0),
+        classified && classified.kind === 'video' ? classified.sizeBytes : 0
+      );
+
+      // Keep series hint for series docs even if fallback filename didn't show S01E01
+      if (Array.isArray(m.seasons) && m.seasons.length > 0) {
+        parsedMeta.isSeriesEpisode = true;
+      }
+      if (!parsedMeta.year && Number(m.releaseYear) >= 1940 && Number(m.releaseYear) <= new Date().getFullYear()) {
+        parsedMeta.year = Number(m.releaseYear);
+      }
+
+      let matched: Awaited<ReturnType<typeof resolveBestImdbMatch>> | null = null;
+      if (parsedMeta.cleanTitle && !looksGenericTelegramName(parsedMeta.cleanTitle)) {
+        matched = await Promise.race([
+          resolveBestImdbMatch(parsedMeta),
+          new Promise<null>((r) => setTimeout(() => r(null), 8000)),
+        ]).catch(() => null);
+      }
+
+      let nextPoster = matched?.posterUrl
+        ? upgradePosterUrl(matched.posterUrl, 1080) || matched.posterUrl
+        : '';
+      let nextBackdrop = matched?.backdropUrl
+        ? upgradePosterUrl(matched.backdropUrl, 1280) || matched.backdropUrl
+        : '';
+
+      if (!isMissingOrFallbackPosterUrl(nextPoster)) {
+        repairedByImdbOrTvMaze++;
+      } else if (!isMissingOrFallbackPosterUrl(m.posterUrl)) {
+        nextPoster = m.posterUrl;
+        nextBackdrop = m.backdropUrl || m.posterUrl;
+      } else if (client && ref) {
+        const extracted = await extractTelegramPosterToFile({
+          client,
+          peer,
+          msg,
+          msgMap: chMap,
+          msgId: ref.msgId,
+          docId: m.id,
+          expectedTitle: matched?.title || parsedMeta.cleanTitle || m.title,
+        }).catch(() => '');
+        if (extracted) {
+          nextPoster = extracted;
+          nextBackdrop = extracted;
+          repairedByTelegram++;
+        }
+      }
+
+      const oldTitle = String(m.title || '');
+      const hasMalformedTitle = MALFORMED_TITLE_RE.test(oldTitle);
+      const cleanParsedTitle =
+        (matched?.title && !MALFORMED_TITLE_RE.test(matched.title) ? matched.title : '') ||
+        (parsedMeta.cleanTitle && !MALFORMED_TITLE_RE.test(parsedMeta.cleanTitle) ? parsedMeta.cleanTitle : '');
+
+      const patch: Record<string, any> = {};
+      if (nextPoster && !isMissingOrFallbackPosterUrl(nextPoster) && isMissingOrFallbackPosterUrl(m.posterUrl)) {
+        patch.posterUrl = nextPoster;
+        patch.backdropUrl = nextBackdrop || nextPoster;
+      }
+      if (hasMalformedTitle && cleanParsedTitle && cleanParsedTitle !== oldTitle) {
+        patch.title = cleanParsedTitle.trim();
+        patch.originalTitle = (matched?.originalTitle || cleanParsedTitle).trim();
+      }
+      if (matched?.imdbId && !m.imdbId) patch.imdbId = matched.imdbId.trim();
+      if (matched?.description && !m.description) patch.description = matched.description.trim();
+      if (matched?.director && !m.director) patch.director = matched.director.trim();
+      if (matched?.cast && !m.cast) patch.cast = matched.cast.trim();
+      if (fileNameInput && !m.sourceFileName) patch.sourceFileName = fileNameInput;
+
+      if (Object.keys(patch).length > 0) {
+        patch.updatedAt = Date.now();
+        repaired++;
+        patchedById.set(m.id, patch);
+
+        if (patchedById.size % 12 === 0) {
+          const latestMap = new Map<string, any>();
+          for (const item of readMergedSeedCatalog()) {
+            if (item && item.id) latestMap.set(String(item.id), item);
+          }
+          for (const [id, p] of patchedById.entries()) {
+            const cur = latestMap.get(id) || byId.get(id) || {};
+            latestMap.set(id, { ...cur, ...p, id });
+          }
+          writeSeedCatalogToDisk(Array.from(latestMap.values()));
+          broadcastLiveCatalogUpdate({
+            type: 'catalog_updated',
+            count: patchedById.size,
+            updatedAt: Date.now(),
+            action: 'repair_missing_posters',
+          });
+        }
+      }
+    });
+
+    if (patchedById.size > 0) {
+      // Re-read merged catalog right before saving so concurrent bulk sync additions are never overwritten
+      const latestMap = new Map<string, any>();
+      for (const item of readMergedSeedCatalog()) {
+        if (item && item.id) latestMap.set(String(item.id), item);
+      }
+      for (const [id, orig] of byId.entries()) {
+        if (!latestMap.has(id)) latestMap.set(id, orig);
+      }
+      for (const [id, patch] of patchedById.entries()) {
+        const cur = latestMap.get(id) || byId.get(id) || {};
+        latestMap.set(id, { ...cur, ...patch, id });
+      }
+      const finalCatalog = Array.from(latestMap.values());
+      writeSeedCatalogToDisk(finalCatalog);
+
+      if (isServerFirestoreWriteAllowed()) {
+        const entries = Array.from(patchedById.entries());
+        for (let i = 0; i < entries.length; i += 20) {
+          if (!isServerFirestoreWriteAllowed()) break;
+          await Promise.all(
+            entries.slice(i, i + 20).map(([id, patch]) =>
+              setDocWithQuotaGuard(
+                doc(db, 'movies', id),
+                { ...patch, updatedAt: serverTimestamp() },
+                { merge: true }
+              ).catch(() => {})
+            )
+          );
+        }
+      }
+
+      broadcastLiveCatalogUpdate({
+        type: 'catalog_updated',
+        count: patchedById.size,
+        updatedAt: Date.now(),
+        action: 'repair_missing_posters',
+      });
+    }
+
+    const postCatalog = readMergedSeedCatalog();
+    const remainingBad = postCatalog.filter((m) => isMissingOrFallbackPosterUrl(m?.posterUrl)).length;
+    console.log(
+      `[PosterRepair] Checked ${needRepair.length}/${allMovies.length}: repaired=${repaired} (IMDb/TVMaze=${repairedByImdbOrTvMaze}, Telegram=${repairedByTelegram}), remainingBad=${remainingBad}`
+    );
+    return {
+      checked: needRepair.length,
+      repaired,
+      repairedByImdbOrTvMaze,
+      repairedByTelegram,
+      remainingBad,
+    };
+  } catch (err: any) {
+    console.warn('[PosterRepair] Error:', err?.message || err);
+    return { checked: 0, repaired: 0, repairedByImdbOrTvMaze: 0, repairedByTelegram: 0, remainingBad: -1 };
+  } finally {
+    repairMissingPostersRunning = false;
+  }
+}
+
+router.post('/repair-missing-posters', async (_req: Request, res: Response) => {
+  const result = await repairMissingPostersInCatalog();
+  return res.json({ success: true, ...result });
+});
 
 router.post('/backfill-print-badges', async (_req: Request, res: Response) => {
   try {

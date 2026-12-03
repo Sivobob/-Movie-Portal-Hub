@@ -16,8 +16,8 @@ export const APP_UPDATE_COLLECTION = 'app_config';
 export const LEGACY_APP_UPDATE_COLLECTION = 'admins';
 export const APP_UPDATE_DOC_ID = 'android_update';
 
-export const CURRENT_VERSION_NAME = '3.5.351';
-export const CURRENT_VERSION_CODE = 35351;
+export const CURRENT_VERSION_NAME = '3.5.355';
+export const CURRENT_VERSION_CODE = 35355;
 
 export const OFFICIAL_APK_DIRECT_URL =
   'https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk';
@@ -31,7 +31,7 @@ export function resolveApkDownloadUrl(rawUrl?: string | null): string {
 }
 
 export const DEFAULT_UPDATE_MESSAGE =
-  'Movie Hub v3.5.351: Holl Print quality badges, real-time Telegram sync, and forced in-app update popup.';
+  'Movie Hub v3.5.355: Android real-time Firestore & Telegram catalog synchronization fix.';
 
 const FS_PROJECT_ID = String((firebaseConfig as any).projectId || 'movie-portal-apk').trim();
 const FS_DB_ID = String((firebaseConfig as any).firestoreDatabaseId || '(default)').trim() || '(default)';

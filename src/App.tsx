@@ -14,7 +14,11 @@ import UpdateNotification from './components/UpdateNotification';
 import { ShieldCheck, ArrowLeft } from 'lucide-react';
 import { registerActiveDeviceInstall } from './services/appStatsService';
 import { CURRENT_VERSION_NAME } from './services/appUpdateConfig';
-import { ensureAndroidStreamBridge, syncLiveAppOriginToFirestoreIfPublished } from './utils/apiConfig';
+import {
+  ensureAndroidStreamBridge,
+  probeWorkingBackendUrl,
+  syncLiveAppOriginToFirestoreIfPublished,
+} from './utils/apiConfig';
 import AndroidBottomNav from './components/AndroidBottomNav';
 import ReleaseNotificationBridge from './components/ReleaseNotificationBridge';
 import DownloadNotificationBar from './components/DownloadNotificationBar';
@@ -96,12 +100,32 @@ function AdminRoute({ children }: { children: React.ReactElement }) {
 }
 
 function AuthenticatedAppShell() {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
     syncAppPreferencesFromFirestore(user?.uid).catch(() => {});
   }, [user?.uid]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() && isAdmin && user) {
+      syncLiveAppOriginToFirestoreIfPublished(true).catch(() => {});
+    }
+  }, [user, isAdmin]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    probeWorkingBackendUrl(true).catch(() => {});
+    const onNetRestored = () => {
+      probeWorkingBackendUrl(true).catch(() => {});
+    };
+    window.addEventListener('online', onNetRestored);
+    window.addEventListener('movie_portal_network_restored', onNetRestored);
+    return () => {
+      window.removeEventListener('online', onNetRestored);
+      window.removeEventListener('movie_portal_network_restored', onNetRestored);
+    };
+  }, []);
 
   useEffect(() => {
     const onOpenDownloads = () => {

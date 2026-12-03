@@ -26,6 +26,7 @@ import {
   Trash2,
   UploadCloud,
   X,
+  Zap,
 } from 'lucide-react';
 import { db } from '../firebase';
 import {
@@ -175,8 +176,8 @@ interface TelegramAutoMovieSyncProps {
 
 const LOCAL_SYNC_CONFIG_KEY = 'movie_hub_tg_auto_movie_sync_v1';
 const CONFIG_DOC_PATH = ['app_config', 'telegram_auto_sync'] as const;
-const DEFAULT_CHANNEL_URL = 'https://t.me/+P5UeGT1YlQ9lOGZl';
-const AUTO_SYNC_CONFIG_VERSION = 3;
+const DEFAULT_CHANNEL_URL = 'https://t.me/+ZxL_yMN6Dwk0ZTNl';
+const AUTO_SYNC_CONFIG_VERSION = 6;
 
 const CATEGORY_OPTIONS = [
   'Bollywood Movie',
@@ -368,7 +369,10 @@ export default function TelegramAutoMovieSync({
         const savedVer = Number(parsed?.configVersion) || 1;
         const savedUrl = String(parsed?.channelUrl || '').trim();
         const isOldDefault =
-          savedUrl.includes('QSL_3k54YfBjMjE1') || savedUrl.includes('s2Qki5-sfnVjZTI1');
+          savedUrl.includes('QSL_3k54YfBjMjE1') ||
+          savedUrl.includes('s2Qki5-sfnVjZTI1') ||
+          savedUrl.includes('P5UeGT1Y') ||
+          savedUrl.includes('uh9j_me2MdY5YjRl');
         if (savedVer >= AUTO_SYNC_CONFIG_VERSION && savedUrl && !isOldDefault) {
           return {
             configVersion: savedVer,
@@ -392,12 +396,12 @@ export default function TelegramAutoMovieSync({
       onlyValidAudioAndHd: false,
     };
   });
-  const [resolvedChannelTitle, setResolvedChannelTitle] = useState<string>('');
+  const [resolvedChannelTitle, setResolvedChannelTitle] = useState<string>('Provider DB');
 
   // Full / Range Scan Inputs
   const [rangeStartUrl, setRangeStartUrl] = useState('');
   const [rangeEndUrl, setRangeEndUrl] = useState('');
-  const [startFromMsgNum, setStartFromMsgNum] = useState('1');
+  const [startFromMsgNum, setStartFromMsgNum] = useState('1005700');
 
   // 3k+ Bulk Auto-Publish Background Job State
   const [bulkJob, setBulkJob] = useState<BulkSyncJobState | null>(null);
@@ -444,6 +448,10 @@ export default function TelegramAutoMovieSync({
           doc(db, CONFIG_DOC_PATH[0], CONFIG_DOC_PATH[1]),
           {
             ...withVersion,
+            ...(withVersion.channelUrl.includes('ZxL_yMN6Dwk0ZTNl') ||
+            withVersion.channelUrl.includes('2880915492')
+              ? { channelId: '2880915492', activeChannelId: '2880915492' }
+              : {}),
             updatedAtMs: Date.now(),
             updatedAt: serverTimestamp(),
           },
@@ -464,7 +472,11 @@ export default function TelegramAutoMovieSync({
           const rawUrl = String(data?.channelUrl || '').trim();
           const rawVer = Number(data?.configVersion) || 1;
           const isOldDefault =
-            rawUrl.includes('QSL_3k54YfBjMjE1') || rawUrl.includes('s2Qki5-sfnVjZTI1');
+            rawUrl.includes('QSL_3k54YfBjMjE1') ||
+            rawUrl.includes('s2Qki5-sfnVjZTI1') ||
+            rawUrl.includes('P5UeGT1Y') ||
+            rawUrl.includes('uh9j_me2MdY5YjRl') ||
+            String(data?.channelId || '') === '4451036277';
 
           if (!snap.exists() || rawVer < AUTO_SYNC_CONFIG_VERSION || isOldDefault || !rawUrl) {
             const migrated: SyncConfigState = {
@@ -476,6 +488,7 @@ export default function TelegramAutoMovieSync({
               notifyOnNewPublish: true,
               onlyValidAudioAndHd: false,
             };
+            setScanError('');
             await saveSyncConfig(migrated);
           } else {
             const merged: SyncConfigState = {
@@ -557,19 +570,19 @@ export default function TelegramAutoMovieSync({
     };
   }, []);
 
-  // Poll 3k+ Bulk Auto-Publish job while active
+  // Poll 3k+ Bulk Auto-Publish job while active (or detect boot auto-resume)
   useEffect(() => {
-    if (!bulkJob || bulkJob.status !== 'running') return;
     let active = true;
+    const intervalMs = bulkJob?.status === 'running' ? 2000 : 5000;
     const pollId = setInterval(async () => {
       try {
         const resp = await authFetch('/api/telegram/bulk-sync-status');
         const data = await resp.json();
-        if (!active || !data?.job) return;
+        if (!active || !data?.job || data.job.status === 'idle') return;
         const nextJob = data.job as BulkSyncJobState;
+        const wasRunning = bulkJob?.status === 'running';
         setBulkJob(nextJob);
-        if (nextJob.status !== 'running') {
-          clearInterval(pollId);
+        if (wasRunning && nextJob.status !== 'running') {
           if (nextJob.publishedCount + nextJob.mergedCount > 0) {
             await onBatchComplete().catch(() => {});
           }
@@ -586,7 +599,7 @@ export default function TelegramAutoMovieSync({
           }
         }
       } catch {}
-    }, 2000);
+    }, intervalMs);
     return () => {
       active = false;
       clearInterval(pollId);
@@ -1385,8 +1398,8 @@ export default function TelegramAutoMovieSync({
     }
   };
 
-  // Start / Resume 3k+ Full Channel Server-Side Auto-Publish
-  const handleStartBulkPublish = async (resumeFromId?: number) => {
+  // Start / Resume Full Channel Server-Side Auto-Publish (with smart high-range support)
+  const handleStartBulkPublish = async (resumeFromId?: number, overrideEndId?: number) => {
     const channelOrEndLink = (rangeEndUrl || rangeStartUrl || config.channelUrl || DEFAULT_CHANNEL_URL).trim();
     if (!channelOrEndLink) {
       setScanError('Pehle channel link ya kisi 1 post ka link paste karein.');
@@ -1400,8 +1413,13 @@ export default function TelegramAutoMovieSync({
         ? resumeFromId
         : rangeStartUrl.trim() && parsedStart.messageId
         ? parseInt(parsedStart.messageId, 10)
-        : Math.max(1, parseInt(startFromMsgNum, 10) || 1);
-    const explicitEnd = parsedEnd.messageId ? parseInt(parsedEnd.messageId, 10) : 0;
+        : Math.max(1, parseInt(startFromMsgNum, 10) || 1005700);
+    const explicitEnd =
+      typeof overrideEndId === 'number' && overrideEndId > 0
+        ? overrideEndId
+        : parsedEnd.messageId
+        ? parseInt(parsedEnd.messageId, 10)
+        : 0;
 
     setStartingBulkJob(true);
     setScanError('');
@@ -1415,6 +1433,7 @@ export default function TelegramAutoMovieSync({
           channelRef: channelOrEndLink,
           startMsgId: explicitStart,
           endMsgId: explicitEnd,
+          direction: 'desc',
           onlyValidAudioAndHd: configRef.current.onlyValidAudioAndHd,
         }),
       });
@@ -1609,6 +1628,10 @@ export default function TelegramAutoMovieSync({
               <h2 className="text-sm sm:text-base font-black text-white tracking-tight">
                 Telegram Channel → Auto IMDb & Auto-Publish Movies & Series
               </h2>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-black px-2.5 py-0.5 rounded-md bg-emerald-950 text-emerald-300 border border-emerald-600 shadow-sm">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                Channel: Provider DB
+              </span>
               {config.autoWatchEnabled && config.channelUrl && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded bg-emerald-950/90 text-emerald-400 border border-emerald-700/60">
                   <Radio size={10} className="animate-pulse" /> 24/7 Auto-Publish Active
@@ -1620,9 +1643,24 @@ export default function TelegramAutoMovieSync({
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-gray-400 mt-0.5">
-              Channel me movie ya web/anime series upload karein — app automatically sahi IMDb poster, rating, cast, plot, episodes & category fill karke publish karega.
-            </p>
+            <div className="flex items-center gap-2 mt-1 flex-wrap text-xs">
+              <span className="text-gray-300">
+                Connected Channel: <strong className="text-yellow-400 font-bold">Provider DB</strong> (<code className="text-emerald-400 text-[11px]">2880915492</code>)
+              </span>
+              <span className="text-gray-600">•</span>
+              <span className="text-gray-400">
+                2,00,000+ Movies & Series • Latest Post <strong className="text-white">#1005914</strong>
+              </span>
+              <span className="text-gray-600">•</span>
+              <a
+                href="https://t.me/+ZxL_yMN6Dwk0ZTNl"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] text-yellow-400 hover:underline font-mono"
+              >
+                https://t.me/+ZxL_yMN6Dwk0ZTNl ↗
+              </a>
+            </div>
           </div>
         </div>
 
@@ -1706,7 +1744,7 @@ export default function TelegramAutoMovieSync({
                         type="text"
                         value={config.channelUrl}
                         onChange={(e) => setConfig((p) => ({ ...p, channelUrl: e.target.value }))}
-                        placeholder="https://t.me/+s2Qki5-sfnVjZTI1"
+                        placeholder="https://t.me/+ZxL_yMN6Dwk0ZTNl"
                         className="flex-grow bg-neutral-900 border border-neutral-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-yellow-400"
                       />
                       <button
@@ -1757,45 +1795,120 @@ export default function TelegramAutoMovieSync({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleCheckNewUploads(false)}
-                      disabled={scanning || !config.channelUrl.trim()}
-                      className="bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black font-black text-xs px-4 py-2.5 rounded-lg flex items-center gap-2 cursor-pointer transition-all"
-                    >
-                      {scanning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                      <span>Check & Auto-Fill New Uploads Now</span>
-                    </button>
-                    <span className="text-[11px] text-gray-400">
-                      Bot (<code className="text-yellow-400">@Movies_Direct_Group_Bot</code>) ko channel me Admin rakhein.
-                    </span>
+                  <div className="bg-emerald-950/40 border border-emerald-800/60 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse flex-shrink-0" />
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-black text-white">Provider DB</span>
+                          <span className="text-[10px] bg-emerald-900/80 text-emerald-300 border border-emerald-700 px-2 py-0.5 rounded font-mono font-bold">
+                            ✓ Active Source Channel
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-gray-400 mt-0.5">
+                          Numeric ID: <code className="text-gray-200">2880915492</code> • Latest Post: <strong className="text-yellow-400">#1005914</strong> • 2,00,000+ Uploads
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleCheckNewUploads(false)}
+                        disabled={scanning}
+                        className="bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black font-black text-xs px-4 py-2 rounded-lg flex items-center gap-2 cursor-pointer transition-all"
+                      >
+                        {scanning ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                        <span>Check & Auto-Fill New Uploads Now</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : (
                 <div className="space-y-3">
+                  {/* Quick Preset Buttons for 200,000+ Content Channel */}
+                  <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-gray-300">
+                        ⚡ Quick Bulk Ingestion Presets (Provider DB)
+                      </span>
+                      <span className="text-[10px] text-yellow-400 font-mono">
+                        Channel Range: #770000 – #1005914
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStartFromMsgNum('1005664');
+                          handleStartBulkPublish(1005664, 1005914);
+                        }}
+                        disabled={startingBulkJob || bulkJob?.status === 'running'}
+                        className="px-2.5 py-1.5 bg-neutral-950 hover:bg-neutral-800 text-yellow-400 border border-yellow-500/40 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Zap size={12} />
+                        <span>Latest 250 Uploads (#1005664 - #1005914)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStartFromMsgNum('1004914');
+                          handleStartBulkPublish(1004914, 1005914);
+                        }}
+                        disabled={startingBulkJob || bulkJob?.status === 'running'}
+                        className="px-2.5 py-1.5 bg-neutral-950 hover:bg-neutral-800 text-emerald-400 border border-emerald-500/40 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Zap size={12} />
+                        <span>Recent 1,000 Uploads</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStartFromMsgNum('1000914');
+                          handleStartBulkPublish(1000914, 1005914);
+                        }}
+                        disabled={startingBulkJob || bulkJob?.status === 'running'}
+                        className="px-2.5 py-1.5 bg-neutral-950 hover:bg-neutral-800 text-cyan-400 border border-cyan-500/40 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Zap size={12} />
+                        <span>Recent 5,000 Batch</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStartFromMsgNum('770000');
+                          handleStartBulkPublish(770000, 1005914);
+                        }}
+                        disabled={startingBulkJob || bulkJob?.status === 'running'}
+                        className="px-2.5 py-1.5 bg-neutral-950 hover:bg-neutral-800 text-purple-400 border border-purple-500/40 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                      >
+                        <UploadCloud size={12} />
+                        <span>Full 200,000+ Historical Sync</span>
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] font-bold text-gray-300 mb-1">
-                        Starting Post Link (Optional — blank = #1 se)
+                        Starting Post Link (Optional — e.g. #1005700)
                       </label>
                       <input
                         type="text"
                         value={rangeStartUrl}
                         onChange={(e) => setRangeStartUrl(e.target.value)}
-                        placeholder="https://t.me/c/.../1 (blank = start from #1)"
+                        placeholder="https://t.me/c/.../1005700"
                         className="w-full bg-neutral-900 border border-neutral-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-yellow-400"
                       />
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-gray-300 mb-1">
-                        Channel / Any 1 Post Link (blank = Saved Channel)
+                        Channel / Ending Post Link (blank = Provider DB)
                       </label>
                       <input
                         type="text"
                         value={rangeEndUrl}
                         onChange={(e) => setRangeEndUrl(e.target.value)}
-                        placeholder={config.channelUrl || 'https://t.me/+P5UeGT1YlQ9lOGZl'}
+                        placeholder={config.channelUrl || 'https://t.me/+ZxL_yMN6Dwk0ZTNl'}
                         className="w-full bg-neutral-900 border border-neutral-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-yellow-400"
                       />
                     </div>
@@ -1810,7 +1923,7 @@ export default function TelegramAutoMovieSync({
                           min={1}
                           value={startFromMsgNum}
                           onChange={(e) => setStartFromMsgNum(e.target.value)}
-                          className="w-20 bg-neutral-900 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs text-white font-mono"
+                          className="w-24 bg-neutral-900 border border-neutral-800 rounded-lg px-2 py-1.5 text-xs text-white font-mono"
                         />
                       </div>
                     )}
@@ -1829,7 +1942,7 @@ export default function TelegramAutoMovieSync({
                       ) : (
                         <UploadCloud size={14} />
                       )}
-                      <span>Start 3k+ Full Channel Auto-Publish</span>
+                      <span>Start Custom Auto-Publish</span>
                     </button>
                     <button
                       type="button"
@@ -1961,12 +2074,17 @@ export default function TelegramAutoMovieSync({
                   style={{
                     width: `${
                       bulkJob.endMsgId > bulkJob.startMsgId
-                        ? Math.min(
-                            100,
-                            Math.round(
-                              ((bulkJob.currentMsgId - bulkJob.startMsgId + 1) /
-                                (bulkJob.endMsgId - bulkJob.startMsgId + 1)) *
-                                100
+                        ? Math.max(
+                            2,
+                            Math.min(
+                              100,
+                              Math.round(
+                                (((bulkJob as any).direction === 'asc'
+                                  ? bulkJob.currentMsgId - bulkJob.startMsgId + 1
+                                  : bulkJob.endMsgId - bulkJob.currentMsgId + 1) /
+                                  (bulkJob.endMsgId - bulkJob.startMsgId + 1)) *
+                                  100
+                              )
                             )
                           )
                         : bulkJob.status === 'completed'

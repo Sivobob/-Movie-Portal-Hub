@@ -1,13 +1,13 @@
 {
-  "latestVersion": "3.5.351",
-  "minimumRequiredVersion": "3.5.351",
-  "latestVersionCode": 35351,
-  "minimumRequiredVersionCode": 35351,
+  "latestVersion": "3.5.355",
+  "minimumRequiredVersion": "3.5.355",
+  "latestVersionCode": 35355,
+  "minimumRequiredVersionCode": 35355,
   "otaEnabled": true,
-  "liveAppUrl": "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app",
+  "liveAppUrl": "https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app",
   "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
   "apkDownloadUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
   "isMandatory": true,
-  "updateMessage": "Movie Portal v3.5.351: Holl Print quality badges, real-time Telegram sync, and forced in-app update popup.",
-  "releaseNotes": "v3.5.351: Holl Print quality badges, real-time Telegram sync, and automatic in-app update popup."
+  "updateMessage": "Movie Hub v3.5.355: Android real-time Firestore & Telegram catalog synchronization fix.",
+  "releaseNotes": "v3.5.355: Fixed Android APK Firebase & Telegram catalog sync, live backend discovery, and cache refresh."
 }

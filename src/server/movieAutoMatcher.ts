@@ -57,6 +57,84 @@ export interface AutoMatchedMovieDraft {
   alternateMatches: AutoMatchedCandidateSummary[];
 }
 
+async function searchTvMazePoster(
+  queryTitle: string,
+  parsedYear?: number | null
+): Promise<{
+  title: string;
+  posterUrl: string;
+  backdropUrl: string;
+  releaseYear: number;
+  genre: string;
+  description: string;
+  rating: number;
+} | null> {
+  const q = String(queryTitle || '').trim();
+  if (!q || q.length < 2) return null;
+  try {
+    const resp = await fetch(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(q)}`, {
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!resp.ok) return null;
+    const list: any[] = await resp.json();
+    if (!Array.isArray(list) || list.length === 0) return null;
+
+    let best: { item: any; score: number } | null = null;
+    for (const entry of list.slice(0, 6)) {
+      const s = entry?.show;
+      if (!s) continue;
+      const img = String(s.image?.original || s.image?.medium || '').trim();
+      if (!img) continue;
+      const sim = getTitleSimilarityScore(String(s.name || ''), q);
+      if (sim < 28) continue;
+      const premYear = parseInt(String(s.premiered || '').slice(0, 4), 10) || 0;
+      const yearBonus = parsedYear && premYear && Math.abs(premYear - parsedYear) <= 1 ? 25 : 0;
+      const total = sim + yearBonus;
+      if (!best || total > best.score) best = { item: s, score: total };
+    }
+    if (!best) return null;
+    const sh = best.item;
+    const posterUrl = String(sh.image?.original || sh.image?.medium || '').trim();
+    const premYear = parseInt(String(sh.premiered || '').slice(0, 4), 10) || parsedYear || new Date().getFullYear();
+    const summary = String(sh.summary || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    return {
+      title: String(sh.name || q).trim(),
+      posterUrl,
+      backdropUrl: posterUrl,
+      releaseYear: premYear,
+      genre: Array.isArray(sh.genres) && sh.genres.length > 0 ? sh.genres.slice(0, 2).join(', ') : 'Drama',
+      description: summary,
+      rating: Number(sh.rating?.average) || 7.8,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function tryTvMazeWithFallbacks(cleanTitle: string, parsedYear?: number | null) {
+  const base = String(cleanTitle || '').trim();
+  if (!base) return null;
+  const tvQueries: string[] = [base];
+  const cleanWords = base.split(/\s+/).filter(Boolean);
+  if (cleanWords.length >= 5) {
+    tvQueries.push(cleanWords.slice(0, 5).join(' '), cleanWords.slice(0, 4).join(' '), cleanWords.slice(0, 3).join(' '));
+  }
+  const strippedC = base.replace(/\s+(?:classic|original|uncut|combined|special)\b$/i, '').trim();
+  if (strippedC && strippedC.toLowerCase() !== base.toLowerCase()) tvQueries.push(strippedC);
+  if (/\bsirji\b/i.test(base) && cleanWords.length > 1) {
+    tvQueries.push(`${cleanWords[0]} Babu`);
+  }
+  const seen = new Set<string>();
+  for (const tq of tvQueries) {
+    const key = tq.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const hit = await searchTvMazePoster(tq, parsedYear);
+    if (hit?.posterUrl) return hit;
+  }
+  return null;
+}
+
 export async function resolveBestImdbMatch(
   parsed: ParsedTelegramMovieMeta
 ): Promise<{
@@ -132,22 +210,56 @@ export async function resolveBestImdbMatch(
     if (strippedSub && strippedSub.length >= 3 && strippedSub.toLowerCase() !== parsed.cleanTitle.toLowerCase()) {
       queriesToTry.push(parsed.year && !parsed.isSeriesEpisode ? `${strippedSub} ${parsed.year}` : strippedSub);
     }
+
+    // Strip "Chapter 1" / "Part 1" / "Vol 1" (e.g. "John Wick Chapter 1" -> "John Wick")
+    const strippedCh1 = parsed.cleanTitle.replace(/\s+(?:chapter|part|vol(?:ume)?)\s*(?:1|i)\b$/i, '').trim();
+    if (strippedCh1 && strippedCh1.length >= 3 && strippedCh1.toLowerCase() !== parsed.cleanTitle.toLowerCase()) {
+      queriesToTry.push(parsed.year && !parsed.isSeriesEpisode ? `${strippedCh1} ${parsed.year}` : strippedCh1);
+    }
+
+    // Strip trailing series/edition suffix like "Classic" ("Ben 10 Classic" -> "Ben 10")
+    const strippedClassic = parsed.cleanTitle.replace(/\s+(?:classic|original|uncut|combined|special)\b$/i, '').trim();
+    if (strippedClassic && strippedClassic.length >= 3 && strippedClassic.toLowerCase() !== parsed.cleanTitle.toLowerCase()) {
+      queriesToTry.push(strippedClassic);
+    }
+
+    // If very long combined title (e.g. "Kung Fu Panda Legends Of Awesomeness Big bro Po B"), try first 5 and last 2 words
+    const titleWords = parsed.cleanTitle.split(/\s+/).filter(Boolean);
+    if (titleWords.length >= 6) {
+      queriesToTry.push(titleWords.slice(0, 5).join(' '));
+      queriesToTry.push(titleWords.slice(0, 3).join(' '));
+    } else if (titleWords.length >= 4) {
+      const tail2 = titleWords.slice(-2).join(' ');
+      if (tail2.length >= 4) queriesToTry.push(parsed.year ? `${tail2} ${parsed.year}` : tail2);
+    }
   }
 
   const allCandidatesMap = new Map<string, AutoMatchedCandidateSummary>();
+  let firstImdbExactYearAlias: AutoMatchedCandidateSummary | null = null;
   for (let i = 0; i < queriesToTry.length; i++) {
     const q = queriesToTry[i];
     const searchRes: InternalMetadataSearchResult = await searchMetadataInternal(q);
     for (const item of searchRes.results || []) {
       if (item?.imdbId && !allCandidatesMap.has(item.imdbId)) {
-        allCandidatesMap.set(item.imdbId, {
+        const mapped: AutoMatchedCandidateSummary = {
           imdbId: item.imdbId,
           title: item.title,
           year: item.year,
           type: item.type,
           posterUrl: upgradePosterUrl(item.posterUrl, 1080) || item.posterUrl || '',
           cast: item.cast,
-        });
+        };
+        allCandidatesMap.set(item.imdbId, mapped);
+        if (
+          i === 0 &&
+          !firstImdbExactYearAlias &&
+          parsed.year &&
+          Number(item.year) === parsed.year &&
+          mapped.posterUrl &&
+          String(item.type || '').toLowerCase() !== 'game'
+        ) {
+          firstImdbExactYearAlias = mapped;
+        }
       }
     }
     // Stop early if first query already produced a strong scored match with a poster
@@ -165,10 +277,42 @@ export async function resolveBestImdbMatch(
     .map((cand) => ({ cand, score: scoreImdbCandidate(cand, parsed) }))
     .sort((a, b) => b.score - a.score);
 
-  const winner = scoredCandidates[0];
+  let winner = scoredCandidates[0];
   const alternateMatches = scoredCandidates.slice(0, 6).map((x) => x.cand);
 
+  // Accept exact-year top IMDb result if IMDb stores an international/English alias (e.g. Bawandar -> Sandstorm 2000)
+  let usedEnglishAlias = false;
+  if ((!winner || winner.score < 25) && firstImdbExactYearAlias) {
+    winner = { cand: firstImdbExactYearAlias, score: 68 };
+    usedEnglishAlias = true;
+  }
+
   if (!winner || winner.score < 25) {
+    // Fallback to TVMaze for series / animated / web shows missing from IMDb
+    const tvHit = await tryTvMazeWithFallbacks(parsed.cleanTitle || '', parsed.year);
+    if (tvHit?.posterUrl) {
+      return {
+        imdbId: '',
+        title: parsed.cleanTitle || tvHit.title,
+        originalTitle: tvHit.title || parsed.cleanTitle,
+        releaseYear: tvHit.releaseYear || fallbackYear,
+        posterUrl: tvHit.posterUrl,
+        backdropUrl: tvHit.backdropUrl,
+        genre: tvHit.genre,
+        description: tvHit.description,
+        director: '',
+        cast: '',
+        runtime: '',
+        language: parsed.languageHint || 'Hindi',
+        rating: tvHit.rating,
+        originalCategory: parsed.isSeriesEpisode ? 'Web Series' : 'Hollywood Movie',
+        matchConfidence: 'medium',
+        confidenceScore: 72,
+        matchReason: 'Matched HD poster via TVMaze',
+        alternateMatches,
+      };
+    }
+
     return {
       imdbId: '',
       title: parsed.cleanTitle || '',
@@ -186,7 +330,7 @@ export async function resolveBestImdbMatch(
       originalCategory: parsed.isSeriesEpisode ? 'Web Series' : 'Bollywood Movie',
       matchConfidence: 'low',
       confidenceScore: Math.max(0, winner?.score || 0),
-      matchReason: 'Movie not confidently matched on IMDb — pick poster manually',
+      matchReason: 'Movie not confidently matched on IMDb — using channel poster',
       alternateMatches,
     };
   }
@@ -195,13 +339,24 @@ export async function resolveBestImdbMatch(
   const detail = await fetchMetadataDetailInternal(winner.cand.imdbId, winner.cand.title);
   const d = detail.status === 'ok' ? detail.data : undefined;
 
-  const bestPoster =
+  let bestPoster =
     upgradePosterUrl(d?.posterUrl || winner.cand.posterUrl, 1080) ||
     d?.posterUrl ||
     winner.cand.posterUrl ||
     '';
+
+  if (!bestPoster && parsed.cleanTitle) {
+    const tvHit = await tryTvMazeWithFallbacks(parsed.cleanTitle, parsed.year);
+    if (tvHit?.posterUrl) {
+      bestPoster = tvHit.posterUrl;
+    }
+  }
   const bestBackdrop =
     upgradePosterUrl(d?.backdropUrl || bestPoster, 1280) || bestPoster;
+  if (usedEnglishAlias && parsed.cleanTitle) {
+    if (d) d.title = parsed.cleanTitle;
+    winner.cand.title = parsed.cleanTitle;
+  }
 
   const candYearParsed = parseInt(String(winner.cand.year || '').slice(0, 4), 10);
   const detailYearParsed = Number(d?.releaseYear || 0);

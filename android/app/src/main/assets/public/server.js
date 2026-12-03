@@ -113,6 +113,24 @@ function isLoadedOnRemoteLiveWebOrigin() {
     return false;
   }
 }
+function isLocalStreamBridgeSupportedPath(path8) {
+  const clean = (path8.startsWith("/") ? path8 : `/${path8}`).toLowerCase();
+  return clean.startsWith("/api/stream") || clean.startsWith("/api/telegram/stream") || clean.startsWith("/__bridge/") || clean === "/api/health" || clean.startsWith("/api/health?");
+}
+function getNativeSavedBackendUrl() {
+  if (typeof window === "undefined") return "";
+  try {
+    const bridge = window.AndroidPlayerBridge;
+    if (bridge && typeof bridge.getSavedBackendBaseUrl === "function") {
+      const url = String(bridge.getSavedBackendBaseUrl() || "").trim().replace(/\/+$/, "");
+      if (/^https?:\/\//i.test(url) && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(url)) {
+        return url;
+      }
+    }
+  } catch {
+  }
+  return "";
+}
 function getNativeLocalBridgeUrl() {
   if (typeof window === "undefined") return "";
   try {
@@ -127,6 +145,23 @@ function getNativeLocalBridgeUrl() {
   }
   return "";
 }
+function getRemoteApiBaseUrl() {
+  if (typeof window === "undefined") return "";
+  try {
+    const customServer = localStorage.getItem("movie_portal_backend_url");
+    if (customServer && customServer.trim() && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(customServer.trim())) {
+      return customServer.trim().replace(/\/+$/, "");
+    }
+  } catch {
+  }
+  if (!isNativeAppRuntime()) {
+    return "";
+  }
+  if (isLoadedOnRemoteLiveWebOrigin()) {
+    return resolvedRemoteApiUrl || resolvedRemoteTranscodeUrl || (window.location?.origin ? window.location.origin.replace(/\/+$/, "") : "") || PRE_BACKEND_URL;
+  }
+  return resolvedRemoteApiUrl || resolvedRemoteTranscodeUrl || getNativeSavedBackendUrl() || ENV_BACKEND_URL || PRE_BACKEND_URL;
+}
 function getApiBaseUrl() {
   if (typeof window === "undefined") return "";
   try {
@@ -140,27 +175,45 @@ function getApiBaseUrl() {
     return "";
   }
   if (isLoadedOnRemoteLiveWebOrigin()) {
-    return resolvedRemoteTranscodeUrl || resolvedNativeBackendUrl || (typeof window !== "undefined" && window.location?.origin ? window.location.origin.replace(/\/+$/, "") : "") || "";
+    return resolvedRemoteTranscodeUrl || resolvedRemoteApiUrl || resolvedNativeBackendUrl || (typeof window !== "undefined" && window.location?.origin ? window.location.origin.replace(/\/+$/, "") : "") || "";
   }
   const localBridge = getNativeLocalBridgeUrl();
-  return resolvedRemoteTranscodeUrl || localBridge || resolvedNativeBackendUrl || ENV_BACKEND_URL || "";
+  return resolvedRemoteTranscodeUrl || localBridge || resolvedRemoteApiUrl || resolvedNativeBackendUrl || getNativeSavedBackendUrl() || ENV_BACKEND_URL || "";
 }
 function buildApiUrl(path8) {
   const cleanPath = path8.startsWith("/") ? path8 : `/${path8}`;
+  if (isNativeAppRuntime() && !isLocalStreamBridgeSupportedPath(cleanPath)) {
+    const remoteBase = getRemoteApiBaseUrl();
+    return remoteBase ? `${remoteBase}${cleanPath}` : `${PRE_BACKEND_URL}${cleanPath}`;
+  }
   let base = getApiBaseUrl();
   if (!base && isNativeAppRuntime()) {
     base = PRE_BACKEND_URL;
   }
   return base ? `${base}${cleanPath}` : cleanPath;
 }
-var PRE_BACKEND_URL, ENV_BACKEND_URL, resolvedNativeBackendUrl, resolvedRemoteTranscodeUrl, PROBE_CACHE_TTL_MS;
+var PRE_BACKEND_URL, ENV_BACKEND_URL, resolvedNativeBackendUrl, resolvedRemoteApiUrl, resolvedRemoteTranscodeUrl, lastProbeTimestamp, PROBE_CACHE_TTL_MS;
 var init_apiConfig = __esm({
   "src/utils/apiConfig.ts"() {
-    PRE_BACKEND_URL = "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app";
+    PRE_BACKEND_URL = "https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app";
     ENV_BACKEND_URL = (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE_URL || "").toString().trim().replace(/\/+$/, "");
     resolvedNativeBackendUrl = null;
+    resolvedRemoteApiUrl = null;
     resolvedRemoteTranscodeUrl = null;
-    PROBE_CACHE_TTL_MS = 60 * 1e3;
+    lastProbeTimestamp = 0;
+    PROBE_CACHE_TTL_MS = 45 * 1e3;
+    if (typeof window !== "undefined") {
+      window.addEventListener("movie_portal_backend_resolved", (ev) => {
+        const url = String(ev?.detail || "").trim().replace(/\/+$/, "");
+        if (/^https?:\/\//i.test(url) && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(url)) {
+          resolvedRemoteApiUrl = url;
+          if (!resolvedNativeBackendUrl || /^https?:\/\/127\.0\.0\.1/i.test(resolvedNativeBackendUrl)) {
+            resolvedNativeBackendUrl = url;
+          }
+          lastProbeTimestamp = Date.now();
+        }
+      });
+    }
   }
 });
 
@@ -1719,6 +1772,92 @@ async function fetchTvMazeDetails(title) {
     return null;
   }
 }
+var SERIES_EPISODES_CACHE = /* @__PURE__ */ new Map();
+async function fetchSeriesEpisodesMetadata(params) {
+  const rawImdb = String(params.imdbId || "").trim();
+  const cleanImdb = /^tt\d+$/i.test(rawImdb) ? rawImdb.toLowerCase() : "";
+  const cleanTitle = String(params.title || "").replace(/\(\d{4}\)/g, "").trim();
+  if (!cleanImdb && !cleanTitle) {
+    return { showTitle: "", episodes: [] };
+  }
+  const cacheKey = `${cleanImdb}::${cleanTitle.toLowerCase()}`;
+  const cached = SERIES_EPISODES_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.storedAt < CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const normalizeTvMazeEpisodes = (rawEps) => {
+    const out = [];
+    rawEps.forEach((ep, idx) => {
+      if (!ep) return;
+      const thumb = String(ep?.image?.medium || ep?.image?.original || "").trim().replace(/^http:\/\//i, "https://");
+      const origThumb = String(ep?.image?.original || ep?.image?.medium || "").trim().replace(/^http:\/\//i, "https://");
+      const season = Number(ep?.season);
+      const number = Number(ep?.number);
+      out.push({
+        season: Number.isFinite(season) && season > 0 ? Math.floor(season) : 1,
+        number: Number.isFinite(number) && number > 0 ? Math.floor(number) : idx + 1,
+        sequentialNumber: idx + 1,
+        title: String(ep?.name || "").trim(),
+        thumbnailUrl: thumb,
+        originalThumbnailUrl: origThumb,
+        runtimeMin: Number.isFinite(Number(ep?.runtime)) && Number(ep.runtime) > 0 ? Number(ep.runtime) : void 0,
+        airdate: String(ep?.airdate || "").trim() || void 0,
+        summary: String(ep?.summary || "").replace(/<[^>]+>/g, "").trim() || void 0
+      });
+    });
+    return out;
+  };
+  let showData = null;
+  let episodesRaw = [];
+  try {
+    if (cleanImdb) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5e3);
+      const lookupRes = await fetch(
+        `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(cleanImdb)}`,
+        { signal: ctrl.signal, headers: { Accept: "application/json" } }
+      ).finally(() => clearTimeout(timer));
+      if (lookupRes.ok) {
+        showData = await lookupRes.json();
+      }
+    }
+    if (!showData?.id && cleanTitle) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5500);
+      const searchRes = await fetch(
+        `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}&embed=episodes`,
+        { signal: ctrl.signal, headers: { Accept: "application/json" } }
+      ).finally(() => clearTimeout(timer));
+      if (searchRes.ok) {
+        showData = await searchRes.json();
+        if (Array.isArray(showData?._embedded?.episodes)) {
+          episodesRaw = showData._embedded.episodes;
+        }
+      }
+    }
+    if (showData?.id && episodesRaw.length === 0) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6e3);
+      const epRes = await fetch(
+        `https://api.tvmaze.com/shows/${encodeURIComponent(String(showData.id))}/episodes`,
+        { signal: ctrl.signal, headers: { Accept: "application/json" } }
+      ).finally(() => clearTimeout(timer));
+      if (epRes.ok) {
+        const json = await epRes.json();
+        if (Array.isArray(json)) episodesRaw = json;
+      }
+    }
+  } catch {
+  }
+  const result = {
+    showTitle: String(showData?.name || cleanTitle),
+    showId: showData?.id ? Number(showData.id) : void 0,
+    imdbId: cleanImdb || showData?.externals?.imdb || void 0,
+    episodes: normalizeTvMazeEpisodes(episodesRaw)
+  };
+  SERIES_EPISODES_CACHE.set(cacheKey, { data: result, storedAt: Date.now() });
+  return result;
+}
 async function enrichMovieMetadata(params) {
   const rawImdb = String(params.imdbId || "").trim();
   const cleanImdb = /^tt\d+$/i.test(rawImdb) ? rawImdb.toLowerCase() : "";
@@ -2383,6 +2522,19 @@ router.get("/person", async (req, res) => {
     return res.json({ status: "ok", data });
   } catch (err) {
     return res.status(500).json({ error: err?.message || "Failed to fetch person details" });
+  }
+});
+router.get("/series-episodes", async (req, res) => {
+  const imdbId = String(req.query.imdbId || "").trim();
+  const title = String(req.query.title || "").trim();
+  if (!imdbId && !title) {
+    return res.status(400).json({ error: "imdbId or title query parameter is required" });
+  }
+  try {
+    const data = await fetchSeriesEpisodesMetadata({ imdbId, title });
+    return res.json({ status: "ok", data });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to fetch series episode metadata" });
   }
 });
 var ALLOWED_POSTER_HOST_RE = /(?:^|\.)(media-amazon\.com|media-imdb\.com|images-amazon\.com|wikimedia\.org|image\.tmdb\.org|images\.unsplash\.com|static\.toiimg\.com|mzstatic\.com|tvmaze\.com|myanimelist\.net)$/i;
@@ -8822,7 +8974,7 @@ async function resolveChannelPeerFromLinkOrId(client2, rawChannelRef) {
   if (parsed.isInviteLink && parsed.inviteHash) {
     const hash = parsed.inviteHash;
     const directCached = getAllCachedChannels().find(
-      (c) => /^\d+$/.test(c.channelId) && c.accessHash && c.accessHash !== "0" && ((c.username || "").replace(/^\+/, "") === hash || hash === "s2Qki5-sfnVjZTI1" && c.channelId === "4498557265" || (hash === "P5UeGT1YlQ9lOGZl" || hash === "uh9j_me2MdY5YjRl") && c.channelId === "4451036277")
+      (c) => /^\d+$/.test(c.channelId) && c.accessHash && c.accessHash !== "0" && ((c.username || "").replace(/^\+/, "") === hash || hash === "s2Qki5-sfnVjZTI1" && c.channelId === "4498557265" || (hash === "ZxL_yMN6Dwk0ZTNl" || hash === "P5UeGT1YlQ9lOGZl" || hash === "uh9j_me2MdY5YjRl") && c.channelId === "4451036277")
     );
     if (directCached) {
       cleanChannelId = directCached.channelId;
@@ -8830,9 +8982,9 @@ async function resolveChannelPeerFromLinkOrId(client2, rawChannelRef) {
       if (directCached.username && !directCached.username.startsWith("+")) {
         publicUsername = directCached.username;
       }
-    } else if (hash === "P5UeGT1YlQ9lOGZl" || hash === "uh9j_me2MdY5YjRl") {
+    } else if (hash === "ZxL_yMN6Dwk0ZTNl" || hash === "P5UeGT1YlQ9lOGZl" || hash === "uh9j_me2MdY5YjRl") {
       cleanChannelId = "4451036277";
-      channelTitle = "RD | Database";
+      channelTitle = "Movie Hub Channel";
     }
     if (!cleanChannelId) {
       try {
@@ -9428,7 +9580,7 @@ function isDuplicateByTitleAndYear(existingList, candidateTitles, candidateYear,
   }
   return false;
 }
-var DEFAULT_AUTO_SYNC_CHANNEL_URL = "https://t.me/+P5UeGT1YlQ9lOGZl";
+var DEFAULT_AUTO_SYNC_CHANNEL_URL = "https://t.me/+ZxL_yMN6Dwk0ZTNl";
 var DEFAULT_AUTO_SYNC_CHANNEL_ID = "4451036277";
 var AUTO_SYNC_CONFIG_VERSION = 3;
 var SEED_CATALOG_PATH = path3.resolve(process.cwd(), "public/movies-seed.json");
@@ -9523,6 +9675,22 @@ data: ${JSON.stringify(payload)}
       liveCatalogSseClients.delete(clientRes);
     }
   }
+}
+function clearTelegramCatalogState() {
+  pendingServerDrafts = [];
+  try {
+    if (fs4.existsSync(PENDING_DRAFTS_FILE)) {
+      fs4.unlinkSync(PENDING_DRAFTS_FILE);
+    }
+  } catch {
+  }
+  broadcastLiveCatalogUpdate({
+    type: "catalog_updated",
+    count: 0,
+    updatedAt: Date.now(),
+    action: "delete_all",
+    movies: []
+  });
 }
 router2.get("/live-events", (req, res) => {
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -9834,7 +10002,7 @@ async function getServerAutoSyncConfig(forceRefresh = false) {
     const d = serverDoc || {};
     const rawUrl = String(d?.channelUrl || "").trim();
     const rawVer = Number(d?.configVersion) || 1;
-    const isOldDefaultChannel = rawUrl.includes("QSL_3k54YfBjMjE1") || rawUrl.includes("s2Qki5-sfnVjZTI1");
+    const isOldDefaultChannel = rawUrl.includes("QSL_3k54YfBjMjE1") || rawUrl.includes("s2Qki5-sfnVjZTI1") || rawUrl.includes("P5UeGT1YlQ9lOGZl") || rawUrl.includes("uh9j_me2MdY5YjRl");
     if (!exists || rawVer < AUTO_SYNC_CONFIG_VERSION || isOldDefaultChannel || !rawUrl) {
       const preservedLastSynced = Math.max(
         prevCachedLastSynced,
@@ -10087,7 +10255,7 @@ async function runServerAutoSyncPass(reason) {
           reconciledStaleBaseline = true;
           baseline = 0;
         }
-        const scanStart = reconciledStaleBaseline ? 1 : Math.max(1, realLatest - 60);
+        const scanStart = reconciledStaleBaseline ? 1 : Math.max(baseline + 1, realLatest - 60);
         for (let cur = scanStart; cur <= realLatest; cur += 100) {
           const endCur = Math.min(realLatest, cur + 99);
           const batch = [];
@@ -13553,7 +13721,7 @@ app3.use("/api", (req, res, next) => {
 app3.get("/api/health", (req, res) => {
   const creds = getTelegramCredentials();
   const telegramConfigured = Boolean(creds.apiId && creds.apiHash && (creds.botToken || creds.sessionStr));
-  let appVersion = "3.5.329";
+  let appVersion = "3.5.355";
   let otaEnabled = true;
   let liveAppUrl = "";
   try {
@@ -13596,7 +13764,7 @@ app3.get("/api/ios-profile", (req, res) => {
     const rawProto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
     const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost);
     const scheme = isLocal ? rawProto : "https";
-    const appOrigin = rawHost ? `${scheme}://${rawHost}/` : "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app/";
+    const appOrigin = rawHost ? `${scheme}://${rawHost}/` : "https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app/";
     const escapeXml = (str) => str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
     const iconCandidates = [
       path7.resolve(process.cwd(), "public/apple-touch-icon.png"),
@@ -13739,6 +13907,29 @@ app3.post("/api/movies/delete", (req, res) => {
     return res.json({ success: true, id, message: "Deleted from server catalog" });
   } catch (err) {
     return res.status(500).json({ error: err?.message || "Failed to process deletion" });
+  }
+});
+app3.post("/api/movies/delete-all", requireAdmin, (_req, res) => {
+  try {
+    const candidates = [
+      path7.resolve(process.cwd(), "public/movies-seed.json"),
+      path7.resolve(process.cwd(), "dist/movies-seed.json"),
+      path7.resolve(__dirname, "public/movies-seed.json")
+    ];
+    for (const p of candidates) {
+      if (fs8.existsSync(p)) {
+        try {
+          fs8.writeFileSync(p, "[]\n", "utf8");
+        } catch {
+        }
+      }
+    }
+    cachedCatalogMeta = null;
+    clearTelegramCatalogState();
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: true, count: 0, message: "All server movies and series deleted." });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to delete server catalog" });
   }
 });
 app3.get("/api/movies/catalog", (_req, res) => {

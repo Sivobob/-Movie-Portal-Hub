@@ -1,0 +1,23 @@
+{
+  "status": "running",
+  "channelRef": "https://t.me/+ZxL_yMN6Dwk0ZTNl",
+  "channelId": "2880915492",
+  "channelTitle": "Provider DB",
+  "onlyValidAudioAndHd": false,
+  "startMsgId": 770000,
+  "endMsgId": 1005915,
+  "currentMsgId": 993621,
+  "direction": "desc",
+  "scannedMessages": 12680,
+  "totalVideosSeen": 11487,
+  "publishedCount": 1503,
+  "mergedCount": 1852,
+  "skippedNoAudio": 6,
+  "skippedLowQuality": 0,
+  "skippedDuplicates": 973,
+  "skippedNonVideo": 65,
+  "startedAtMs": 1796292270966,
+  "updatedAtMs": 1796294929422,
+  "errorMessage": "",
+  "upgradeUrl": ""
+}

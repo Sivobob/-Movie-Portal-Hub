@@ -13,7 +13,8 @@ dotenv.config({ path: envPath });
 import express from 'express';
 import { spawnSync } from 'child_process';
 import metadataRouter from './src/server/metadataRouter.ts';
-import telegramRouter, { handleStream } from './src/server/telegramRouter.ts';
+import telegramRouter, { handleStream, clearTelegramCatalogState } from './src/server/telegramRouter.ts';
+import { requireAdmin } from './src/server/authMiddleware.ts';
 import videoRouter from './src/server/videoRouter.ts';
 import downloadCastRouter from './src/server/downloadCastRouter.ts';
 import pushRouter from './src/server/pushRouter.ts';
@@ -100,7 +101,7 @@ app.use('/api', (req, res, next) => {
 app.get('/api/health', (req, res) => {
   const creds = getTelegramCredentials();
   const telegramConfigured = Boolean(creds.apiId && creds.apiHash && (creds.botToken || creds.sessionStr));
-  let appVersion = '3.5.329';
+  let appVersion = '3.5.355';
   let otaEnabled = true;
   let liveAppUrl = '';
   try {
@@ -145,7 +146,7 @@ app.get('/api/ios-profile', (req, res) => {
     const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
     const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost);
     const scheme = isLocal ? rawProto : 'https';
-    const appOrigin = rawHost ? `${scheme}://${rawHost}/` : 'https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app/';
+    const appOrigin = rawHost ? `${scheme}://${rawHost}/` : 'https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app/';
 
     const escapeXml = (str: string) =>
       str
@@ -313,6 +314,29 @@ app.post('/api/movies/delete', (req, res) => {
   }
 });
 
+app.post('/api/movies/delete-all', requireAdmin, (_req, res) => {
+  try {
+    const candidates = [
+      path.resolve(process.cwd(), 'public/movies-seed.json'),
+      path.resolve(process.cwd(), 'dist/movies-seed.json'),
+      path.resolve(__dirname, 'public/movies-seed.json'),
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) {
+        try {
+          fs.writeFileSync(p, '[]\n', 'utf8');
+        } catch {}
+      }
+    }
+    cachedCatalogMeta = null;
+    clearTelegramCatalogState();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, count: 0, message: 'All server movies and series deleted.' });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to delete server catalog' });
+  }
+});
+
 app.get('/api/movies/catalog', (_req, res) => {
   try {
     const currentYear = new Date().getFullYear();
@@ -331,6 +355,8 @@ app.get('/api/movies/catalog', (_req, res) => {
                 (m: any) =>
                   m &&
                   m.id &&
+                  m.title &&
+                  m.title !== 'undefined' &&
                   m.published !== false &&
                   hasPlayableContent(m) &&
                   !isServerMovieDeleted(m.id, m.title)

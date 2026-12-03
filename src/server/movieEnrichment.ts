@@ -657,6 +657,130 @@ async function fetchTvMazeDetails(title: string): Promise<{
   }
 }
 
+export interface SeriesEpisodeMetaItem {
+  season: number;
+  number: number;
+  sequentialNumber: number;
+  title: string;
+  thumbnailUrl: string;
+  originalThumbnailUrl: string;
+  runtimeMin?: number;
+  airdate?: string;
+  summary?: string;
+}
+
+export interface SeriesEpisodesMetadataResult {
+  showTitle: string;
+  showId?: number;
+  imdbId?: string;
+  episodes: SeriesEpisodeMetaItem[];
+}
+
+const SERIES_EPISODES_CACHE = new Map<
+  string,
+  { data: SeriesEpisodesMetadataResult; storedAt: number }
+>();
+
+export async function fetchSeriesEpisodesMetadata(params: {
+  imdbId?: string;
+  title?: string;
+}): Promise<SeriesEpisodesMetadataResult> {
+  const rawImdb = String(params.imdbId || '').trim();
+  const cleanImdb = /^tt\d+$/i.test(rawImdb) ? rawImdb.toLowerCase() : '';
+  const cleanTitle = String(params.title || '').replace(/\(\d{4}\)/g, '').trim();
+  if (!cleanImdb && !cleanTitle) {
+    return { showTitle: '', episodes: [] };
+  }
+
+  const cacheKey = `${cleanImdb}::${cleanTitle.toLowerCase()}`;
+  const cached = SERIES_EPISODES_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.storedAt < CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  const normalizeTvMazeEpisodes = (rawEps: any[]): SeriesEpisodeMetaItem[] => {
+    const out: SeriesEpisodeMetaItem[] = [];
+    rawEps.forEach((ep, idx) => {
+      if (!ep) return;
+      const thumb = String(ep?.image?.medium || ep?.image?.original || '')
+        .trim()
+        .replace(/^http:\/\//i, 'https://');
+      const origThumb = String(ep?.image?.original || ep?.image?.medium || '')
+        .trim()
+        .replace(/^http:\/\//i, 'https://');
+      const season = Number(ep?.season);
+      const number = Number(ep?.number);
+      out.push({
+        season: Number.isFinite(season) && season > 0 ? Math.floor(season) : 1,
+        number: Number.isFinite(number) && number > 0 ? Math.floor(number) : idx + 1,
+        sequentialNumber: idx + 1,
+        title: String(ep?.name || '').trim(),
+        thumbnailUrl: thumb,
+        originalThumbnailUrl: origThumb,
+        runtimeMin: Number.isFinite(Number(ep?.runtime)) && Number(ep.runtime) > 0 ? Number(ep.runtime) : undefined,
+        airdate: String(ep?.airdate || '').trim() || undefined,
+        summary: String(ep?.summary || '').replace(/<[^>]+>/g, '').trim() || undefined,
+      });
+    });
+    return out;
+  };
+
+  let showData: any = null;
+  let episodesRaw: any[] = [];
+
+  try {
+    if (cleanImdb) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      const lookupRes = await fetch(
+        `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(cleanImdb)}`,
+        { signal: ctrl.signal, headers: { Accept: 'application/json' } }
+      ).finally(() => clearTimeout(timer));
+      if (lookupRes.ok) {
+        showData = await lookupRes.json();
+      }
+    }
+
+    if (!showData?.id && cleanTitle) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5500);
+      const searchRes = await fetch(
+        `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}&embed=episodes`,
+        { signal: ctrl.signal, headers: { Accept: 'application/json' } }
+      ).finally(() => clearTimeout(timer));
+      if (searchRes.ok) {
+        showData = await searchRes.json();
+        if (Array.isArray(showData?._embedded?.episodes)) {
+          episodesRaw = showData._embedded.episodes;
+        }
+      }
+    }
+
+    if (showData?.id && episodesRaw.length === 0) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 6000);
+      const epRes = await fetch(
+        `https://api.tvmaze.com/shows/${encodeURIComponent(String(showData.id))}/episodes`,
+        { signal: ctrl.signal, headers: { Accept: 'application/json' } }
+      ).finally(() => clearTimeout(timer));
+      if (epRes.ok) {
+        const json = await epRes.json();
+        if (Array.isArray(json)) episodesRaw = json;
+      }
+    }
+  } catch {}
+
+  const result: SeriesEpisodesMetadataResult = {
+    showTitle: String(showData?.name || cleanTitle),
+    showId: showData?.id ? Number(showData.id) : undefined,
+    imdbId: cleanImdb || showData?.externals?.imdb || undefined,
+    episodes: normalizeTvMazeEpisodes(episodesRaw),
+  };
+
+  SERIES_EPISODES_CACHE.set(cacheKey, { data: result, storedAt: Date.now() });
+  return result;
+}
+
 export async function enrichMovieMetadata(params: {
   imdbId?: string;
   title?: string;

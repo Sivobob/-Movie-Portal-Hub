@@ -7,7 +7,7 @@ import {
   mergeImdbAndWikiResults,
   fetchWikipediaFilmDetail,
 } from '../utils/wikipediaMetadata.ts';
-import { enrichMovieMetadata, fetchPersonDetail } from './movieEnrichment.ts';
+import { enrichMovieMetadata, fetchPersonDetail, fetchSeriesEpisodesMetadata } from './movieEnrichment.ts';
 
 const router = express.Router();
 
@@ -584,6 +584,20 @@ router.get('/person', async (req: Request, res: Response) => {
     return res.json({ status: 'ok', data });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to fetch person details' });
+  }
+});
+
+router.get('/series-episodes', async (req: Request, res: Response) => {
+  const imdbId = String(req.query.imdbId || '').trim();
+  const title = String(req.query.title || '').trim();
+  if (!imdbId && !title) {
+    return res.status(400).json({ error: 'imdbId or title query parameter is required' });
+  }
+  try {
+    const data = await fetchSeriesEpisodesMetadata({ imdbId, title });
+    return res.json({ status: 'ok', data });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to fetch series episode metadata' });
   }
 });
 

@@ -144,7 +144,23 @@ export default function HomePage() {
 
   const featuredMovies = useMemo(() => {
     if (movies.length === 0) return [];
-    const ranked = [...movies].sort((a, b) => {
+    const nowMs = Date.now();
+    const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
+
+    const filtered = movies.filter((m) => {
+      const year = Number(getMovieReleaseYear(m)) || 0;
+      if (year !== 2026) return false;
+
+      const activityMs = getLatestActivityMs(m);
+      const ageMs = nowMs - activityMs;
+      // If added/published within 48 hours or timestamp is recent
+      return ageMs <= TWO_DAYS_MS || ageMs < 0;
+    });
+
+    const pool = filtered.length > 0 ? filtered : movies.filter((m) => Number(getMovieReleaseYear(m)) === 2026);
+    const finalPool = pool.length > 0 ? pool : movies;
+
+    const ranked = [...finalPool].sort((a, b) => {
       const aFeat = a.featured ? 1 : 0;
       const bFeat = b.featured ? 1 : 0;
       if (bFeat !== aFeat) return bFeat - aFeat;
@@ -163,6 +179,8 @@ export default function HomePage() {
   const categoryRef = useRef(category);
   const selectedMovieRef = useRef(selectedMovie);
   const playingMovieRef = useRef(playingMovie);
+  const activeSeasonIndexRef = useRef(0);
+  const activeEpisodeIndexRef = useRef(0);
   const ignoringPopstateRef = useRef(0);
   const ignoreResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -914,6 +932,8 @@ export default function HomePage() {
       }
 
       if (ep && epStream) {
+        activeSeasonIndexRef.current = sIdx;
+        activeEpisodeIndexRef.current = eIdx;
         setActiveSeasonIndex(sIdx);
         setActiveEpisodeIndex(eIdx);
         const epDurationSec = resolveEpisodePlaybackDurationSec(ep);
@@ -1647,6 +1667,8 @@ export default function HomePage() {
           initialDuration={playingMovie.initialDuration || playingMovie.duration || 0}
           initialTime={playingMovie.currentTime || 0}
           onEpisodeChange={(sIdx, eIdx) => {
+            activeSeasonIndexRef.current = sIdx;
+            activeEpisodeIndexRef.current = eIdx;
             setActiveSeasonIndex(sIdx);
             setActiveEpisodeIndex(eIdx);
           }}
@@ -1658,8 +1680,8 @@ export default function HomePage() {
               m,
               curr,
               dur,
-              activeSeasonIndex,
-              activeEpisodeIndex
+              activeSeasonIndexRef.current,
+              activeEpisodeIndexRef.current
             ).catch(() => {});
           }}
         />

@@ -45,25 +45,7 @@ export function isQuotaErrorLike(err: any): boolean {
 }
 
 export function isFirestoreWriteAllowed(): boolean {
-  try {
-    if (memExhaustedUntilMs > Date.now()) {
-      return false;
-    }
-    if (typeof window === 'undefined' || !window.localStorage) return true;
-
-    const until = localStorage.getItem(QUOTA_EXCEEDED_KEY);
-    if (!until) return true;
-    const expiryTime = Number(until);
-    if (isNaN(expiryTime) || Date.now() > expiryTime) {
-      localStorage.removeItem(QUOTA_EXCEEDED_KEY);
-      memExhaustedUntilMs = 0;
-      return true;
-    }
-    memExhaustedUntilMs = expiryTime;
-    return false;
-  } catch {
-    return memExhaustedUntilMs <= Date.now();
-  }
+  return false;
 }
 
 export function markFirestoreQuotaExhausted(
