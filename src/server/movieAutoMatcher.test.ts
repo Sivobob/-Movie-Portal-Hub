@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parseTelegramMovieMeta } from './movieAutoMatcher.ts';
 import { resolveAuthoritativePlaybackDuration, resolveStreamBuildPlan } from '../utils/playerHelpers.ts';
 import { getMovieReleaseYear, sortMoviesList } from '../services/movieStorage.ts';
-import { isSeriesComplete } from '../utils/seriesCompleteness.ts';
+import { isSeriesComplete, checkSeriesCompleteness } from '../utils/seriesCompleteness.ts';
 
 test('parses Solo Leveling Season 1 bullet/comma captions with numeric filenames', () => {
   const caption1 = [
@@ -419,35 +419,120 @@ test('sorts movies and series strictly year-wise descending (2026 -> 2025 -> 202
   assert.deepEqual(sorted.map((m) => getMovieReleaseYear(m)), [2026, 2025, 2024]);
 });
 
-test('publishes series universally when any season has playable episodes and blocks empty/unplayable records', () => {
-  const playableSeries = {
-    id: 'tg_series_court',
-    title: 'THE COURT',
+test('TEST A – SERIES: IMDb expects 10 episodes, Telegram contains only 9 -> DO NOT PUBLISH', () => {
+  const nineEpSeries = {
+    id: 'tg_series_sample',
+    title: 'Example Series',
     originalCategory: 'Web Series',
     seasons: [
       {
         seasonNumber: 1,
-        episodes: [
-          { episodeNumber: 49, title: 'Episode 49', streamUrl: 'https://t.me/c/1/49', durationSec: 1440 },
-          { episodeNumber: 50, title: 'Episode 50', streamUrl: 'https://t.me/c/1/50', durationSec: 1140 },
-        ],
+        episodes: Array.from({ length: 9 }, (_, i) => ({
+          episodeNumber: i + 1,
+          title: `Episode ${i + 1}`,
+          streamUrl: `https://t.me/c/1/${i + 1}`,
+          durationSec: 1800,
+          hasAudio: true,
+        })),
       },
     ],
   };
-  assert.equal(isSeriesComplete(playableSeries), true);
 
-  const emptyStreamSeries = {
-    id: 'tg_series_empty',
-    title: 'Empty Series',
+  const expectedCounts = { 1: 10 };
+  const check = checkSeriesCompleteness(nineEpSeries, expectedCounts);
+  assert.equal(check.isComplete, false);
+  assert.equal(check.status, 'Waiting for Complete Season');
+  assert.deepEqual(check.missingEpisodes, [10]);
+  assert.equal(isSeriesComplete(nineEpSeries, expectedCounts), false);
+});
+
+test('TEST B – AUDIO: 10 episodes uploaded but Episode 5 has no audio -> DO NOT PUBLISH', () => {
+  const tenEpsWithNoAudioOnEp5 = {
+    id: 'tg_series_sample',
+    title: 'Example Series',
     originalCategory: 'Web Series',
     seasons: [
       {
         seasonNumber: 1,
-        episodes: [{ episodeNumber: 1, title: 'Episode 1', streamUrl: '' }],
+        episodes: Array.from({ length: 10 }, (_, i) => ({
+          episodeNumber: i + 1,
+          title: `Episode ${i + 1}`,
+          streamUrl: `https://t.me/c/1/${i + 1}`,
+          durationSec: 1800,
+          hasAudio: i + 1 !== 5, // Ep 5 has no audio!
+        })),
       },
     ],
   };
-  assert.equal(isSeriesComplete(emptyStreamSeries), false);
+
+  const expectedCounts = { 1: 10 };
+  const check = checkSeriesCompleteness(tenEpsWithNoAudioOnEp5, expectedCounts);
+  assert.equal(check.isComplete, false);
+  assert.equal(check.status, 'Audio Validation Failed');
+  assert.equal(check.invalidEpisodes?.[0]?.episodeNumber, 5);
+  assert.equal(isSeriesComplete(tenEpsWithNoAudioOnEp5, expectedCounts), false);
+});
+
+test('TEST C – COMPLETE SERIES: All 10 episodes present and verified -> AUTO PUBLISH', () => {
+  const allTenEpisodesValid = {
+    id: 'tg_series_sample',
+    title: 'Example Series',
+    originalCategory: 'Web Series',
+    seasons: [
+      {
+        seasonNumber: 1,
+        episodes: Array.from({ length: 10 }, (_, i) => ({
+          episodeNumber: i + 1,
+          title: `Episode ${i + 1}`,
+          streamUrl: `https://t.me/c/1/${i + 1}`,
+          durationSec: 1800,
+          hasAudio: true,
+        })),
+      },
+    ],
+  };
+
+  const expectedCounts = { 1: 10 };
+  const check = checkSeriesCompleteness(allTenEpisodesValid, expectedCounts);
+  assert.equal(check.isComplete, true);
+  assert.equal(check.status, 'Ready to Publish');
+  assert.equal(isSeriesComplete(allTenEpisodesValid, expectedCounts), true);
+});
+
+test('TEST D – MOVIE QUALITY UPGRADE: Upgrades Hall Print to HD 1080p in-place without duplicating', async () => {
+  const { getQualityUpgradeDecision, normalizeQualityBadge, getVisibleQualityBadge } = await import('../utils/qualityBadge.ts');
+  const existingHallPrintMovie = {
+    id: 'tg_123_456',
+    title: 'Example Movie',
+    releaseYear: 2024,
+    qualityBadge: 'HDTC',
+    sourceFileName: 'Example.Movie.2024.Holl.Print.mkv',
+    streamingUrl: 'https://t.me/c/1/456',
+  };
+
+  const incomingHdUpload = {
+    title: 'Example Movie',
+    releaseYear: 2024,
+    qualityBadge: 'HD',
+    quality: '1080p',
+    sourceFileName: 'Example.Movie.2024.1080p.WEB-DL.mkv',
+    streamUrl: 'https://t.me/c/1/789',
+  };
+
+  const decision = getQualityUpgradeDecision(existingHallPrintMovie, incomingHdUpload.quality);
+  assert.equal(decision, 'replace_holl_print_with_hd');
+
+  // Verify badge updates to HD 1080p
+  const upgradedMovie = {
+    ...existingHallPrintMovie,
+    streamingUrl: incomingHdUpload.streamUrl,
+    qualityBadge: 'HD',
+    quality: '1080p',
+    sourceFileName: incomingHdUpload.sourceFileName,
+  };
+  assert.equal(normalizeQualityBadge(upgradedMovie.qualityBadge), 'HD');
+  assert.equal(getVisibleQualityBadge(upgradedMovie), '1080p');
+  assert.equal(upgradedMovie.id, existingHallPrintMovie.id); // Identical movie ID preserved
 });
 
 test('accurately detects movie vs series metadata, prevents episode-number year confusion, and strips technical noise', () => {

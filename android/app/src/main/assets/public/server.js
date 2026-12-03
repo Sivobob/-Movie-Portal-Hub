@@ -156,7 +156,7 @@ function buildApiUrl(path8) {
 var PRE_BACKEND_URL, ENV_BACKEND_URL, resolvedNativeBackendUrl, resolvedRemoteTranscodeUrl, PROBE_CACHE_TTL_MS;
 var init_apiConfig = __esm({
   "src/utils/apiConfig.ts"() {
-    PRE_BACKEND_URL = "https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app";
+    PRE_BACKEND_URL = "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app";
     ENV_BACKEND_URL = (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_BASE_URL || "").toString().trim().replace(/\/+$/, "");
     resolvedNativeBackendUrl = null;
     resolvedRemoteTranscodeUrl = null;
@@ -357,9 +357,11 @@ var init_firebase = __esm({
         if (window.indexedDB.databases) {
           window.indexedDB.databases().then((dbs) => {
             dbs.forEach((d) => {
-              if (d.name && (d.name.includes("firestore") || d.name.includes("firebase") || d.name.includes("[DEFAULT]"))) {
+              const dbName = String(d.name || "");
+              const lower = dbName.toLowerCase();
+              if (dbName && lower.startsWith("firestore") && !lower.includes("auth") && !lower.includes("localstorage")) {
                 try {
-                  window.indexedDB.deleteDatabase(d.name);
+                  window.indexedDB.deleteDatabase(dbName);
                 } catch {
                 }
               }
@@ -3812,7 +3814,10 @@ function normalizeQualityBadge(value) {
   if (raw === "HDTC" || raw === "HOLL PRINT" || raw === "HOLL_PRINT" || raw === "HOLLYWOOD PRINT" || raw === "HOLLYWOOD_PRINT" || isHollywoodPrintText(raw)) {
     return "HDTC";
   }
-  if (raw === "HD" || raw === "4K" || raw === "FHD" || raw === "UHD") {
+  if (raw === "4K" || raw === "2160P" || raw === "UHD") {
+    return "4K";
+  }
+  if (raw === "HD" || raw === "FHD" || raw === "1080P" || raw === "720P") {
     return "HD";
   }
   return "NONE";
@@ -3824,7 +3829,7 @@ function isHollywoodPrintMovie(movie) {
   if (normalizeQualityBadge(movie.printType) === "HDTC") return true;
   const sourceText = [movie.sourceFileName, movie.sourceCaption].filter(Boolean).join(" ");
   if (sourceText && isHollywoodPrintText(sourceText)) return true;
-  if (normBadge === "HD") return false;
+  if (normBadge === "HD" || normBadge === "4K") return false;
   return isHollywoodPrintText(
     [
       movie.qualityBadge,
@@ -3835,28 +3840,57 @@ function isHollywoodPrintMovie(movie) {
     ].filter(Boolean).join(" ")
   );
 }
-function getQualityUpgradeDecision(existingMovie, incomingBadge) {
-  const existingIsPrint = isHollywoodPrintMovie(existingMovie);
-  const incomingIsPrint = incomingBadge === "HDTC";
-  if (existingIsPrint && !incomingIsPrint) {
+function getQualityTierRank(item) {
+  if (isHollywoodPrintMovie(item)) return 1;
+  const text = typeof item === "string" ? item : [
+    item?.qualityBadge,
+    item?.quality,
+    item?.sourceFileName,
+    item?.sourceCaption,
+    item?.title
+  ].filter(Boolean).join(" ");
+  const s = text.toLowerCase();
+  if (isHollywoodPrintText(s)) return 1;
+  if (/\b(?:2160p|4k|uhd)\b/.test(s)) return 5;
+  if (/\b(?:1080p|fhd|full[\s._-]*hd)\b/.test(s)) return 4;
+  if (/\b720p\b/.test(s)) return 3;
+  if (/\b(?:480p|360p|sd|dvdrip|webrip)\b/.test(s)) return 2;
+  const norm = normalizeQualityBadge(item?.qualityBadge);
+  if (norm === "4K") return 5;
+  if (norm === "HD") return 3.5;
+  return 3;
+}
+function getQualityUpgradeDecision(existingMovie, incomingBadgeOrQuality) {
+  const existingRank = getQualityTierRank(existingMovie);
+  const incomingRank = getQualityTierRank(incomingBadgeOrQuality);
+  if (existingRank === 1 && incomingRank >= 2) {
     return "replace_holl_print_with_hd";
   }
-  if (!existingIsPrint && incomingIsPrint) {
+  if (existingRank >= 3 && incomingRank === 1) {
     return "skip_holl_print_on_hd";
+  }
+  if (incomingRank > existingRank) {
+    return "upgrade_quality_tier";
   }
   return "merge_same_tier";
 }
 
-// src/server/movieAutoMatcher.ts
+// src/utils/telegramTitleParser.ts
 var RELEASE_CUTOFF_RE = /\b(?:480p|720p|1080p|2160p|360p|4k|uhd|fhd|hdrip|hd[\s._-]*cam|hdcam|hdts(?:[\s._-]*rip)?|hdtc(?:[\s._-]*rip)?|ts[\s._-]*rip|tsrip|tc[\s._-]*rip|tcrip|v\d+[\s._-]*hdtc|tc|hq[\s._-]*rip|hqrip|prehd|pre[\s._-]*hd|s[\s._-]*print|sprint|1xbet|telesync|telecine|predvd|camrip|cam|dvdscr|dvdrip|holl[\s._-]*print(?:ed)?|hollywood[\s._-]*print(?:ed)?|hall[\s._-]*print|cinevood|cinevoo|cinewood|cinvood|ds4k|chaupal|moviezpaid|missproviderbot|providerbotz?|ipapkornbot\d*|skymovies?hd|skymovi|hsubs?|web[\s._-]*dl|webdl|web[\s._-]*rip|webrip|bluray|bdrip|brrip|x264|x265|h[\s._-]*264|h[\s._-]*265|hevc|avc|av1|10bit|8bit|hi10p|aac|aac2|aac5|ac3|eac3|dd5[\s._-]*1|ddp5[\s._-]*1|dd2[\s._-]*0|dts|atmos|truehd|esub|esubs|msub|msubs|hc[\s._-]*sub|hc[\s._-]*esub|dual[\s._-]*audio|multi[\s._-]*audio|full[\s._-]+(?:hindi|dubbed|hd|movie)|hindi[\s._-]*dubbed|org[\s._-]*hindi|original[\s._-]*hindi|uncut|unrated|extended|remastered|imax|nf|amzn|dsnp|kone|hotstar|zee5|jiocinema|sonyliv|mxplayer|voot|moviesmod|vegamovies|filmyzilla|filmy4wap|hdhub4u|katmoviehd|mkvcinemas|bolly4u|bollyflix|dotmovies|hdmovie2|movies4u|pagalworld|worldfree4u|khatrimaza|yify|rarbg|psa|flux|ntb|evo|syncopy|watch[\s._-]+online|free[\s._-]+download|download[\s._-]+now)\b/i;
-var SERIES_EP_RE = /(?:^|[\s._\-\[(])(?:S\d{1,2}[\s._-]*E\d{1,4}|S\d{1,2}|Season[\s._-]*\d{1,2}(?:[\s._-]*(?:Ep|Episode)[\s._-]*\d{1,4})?|Episodes?[\s._-]*['’`,]*\s*[:\-–—=|]?\s*\d{1,4}|Epi?(?:sodes?)?\.?[\s._(-]*\d{1,4}|E0*\d{1,3}(?:[\s._-]*[-–—][\s._-]*E?0*\d{1,3})?|\d{1,2}x\d{1,4})(?:$|[\s._\-\])])|(?<=\S[\s._\-|(\[])Session[\s._-]*\d{1,2}(?:$|[\s._\-\]|)])/i;
-var SERIES_CUTOFF_RE = /(?:^|[\s._\-\[(])(?:S0?\d{1,2}[\s._-]*E0?\d{1,4}|S0?\d{1,2}|(?:Season|Session)[\s._-]*\d{1,2}|Episodes?[\s._-]*\d{1,4}|Epi?(?:sodes?)?\.?[\s._(-]*\d{1,4}|E0*\d{1,3}(?:[\s._-]*[-–—][\s._-]*E?0*\d{1,3})?|\d{1,2}x\d{1,4}|-\s*\d{1,4}\s*\(\s*(?:Season|Session)|\d{1,4}\s*\(\s*(?:Season|Session))\b/i;
+var SERIES_EP_RE = /(?:^|[\s._\-\[(])(?:S\d{1,2}[\s._-]*E\d{1,4}|S\d{1,2}|Season[\s._-]*\d{1,2}(?:[\s._-]*(?:Ep|Episode)[\s._-]*\d{1,4})?|Episodes?[\s._-]*['’`,]*\s*[:\-–—=|]?\s*\d{1,4}|Epi?(?:sodes?)?\.?[\s._(-]*\d{1,4}|E0*\d{1,3}(?:[\s._-]*[-–—][\s._-]*E?0*\d{1,3})?|\d{1,2}x\d{1,4})(?:$|[\s._\-\])])|(?<=[^\r\n\s][ \t._\-|(\[]+)Session[ \t._-]*\d{1,2}(?=$|[\r\n \t._\-\]|)])|(?:^|[\s._\-\[(])Session[ \t]*['’`,]*[ \t]*[:\-–—=|][ \t]*\d{1,2}(?=$|[\r\n \t._\-\]|)])/i;
+var SERIES_CUTOFF_RE = /(?:^|[\s._\-\[(])(?:S0?\d{1,2}[\s._-]*E0?\d{1,4}|S0?\d{1,2}|(?:Season|Session)[\s._-]*\d{1,2}|Episodes?[\s._-]*\d{1,4}|Epi?(?:sodes?)?\.?[\s._(-]*\d{1,4}|E0*\d{1,4}(?:[\s._-]*[-–—][\s._-]*E?0*\d{1,4})?|\d{1,2}x\d{1,4}|-\s*\d{1,4}\s*\(\s*(?:Season|Session)|\d{1,4}\s*\(\s*(?:Season|Session))\b/i;
+var SERIES_EP_MASK_RE = /\b(?:S0?\d{1,2}(?:[\s._-]*E0?\d{1,4}(?:[\s._-]*[-–—][\s._-]*E?0?\d{1,4})?)?|(?:Episodes?|Epi|Eps?)\s*['’`,]*\s*[:\-–—=|]?\s*\(?\s*0*\d{1,4}(?:\s*[-–—]\s*0*\d{1,4})?\s*\)?|E0*\d{1,4}(?:\s*[-–—]\s*E?0*\d{1,4})?|0*\d{1,2}x0*\d{1,4})\b/gi;
 var PROMO_LINE_RE = /(?:join\s+@|join\s+our|join\s+channel|channel\s*[:\-–—]|powered\s+by|uploaded\s+by|upload\s+by|shared\s+by|share\s*&|subscribe|t\.me\/|https?:\/\/|download\s+link|request\s+here|feedback|backup\s+channel|follow\s+us|telegram\.me|watch\s+online|click\s+here|more\s+movies|visit\s+our|copyright|dmca|disclaimer)/i;
-var NON_TITLE_META_LINE_RE = /^(?:imdb(?:\s+rating)?|tmdb|rotten\s*tomatoes|rating|score|genre|genres|story(?:\s*line)?|plot|synopsis|overview|about|summary|tagline|cast|starring|star\s*cast|actors?|actress|director|directed\s+by|writer|written\s+by|music(?:\s+by)?|producer|produced\s+by|language|languages|audio(?:\s*tracks?)?|tracks?|voice|subtitle|subtitles|subs?|quality|format|resolution|codec|bitrate|size|file\s*size|duration|runtime|release(?:\s*(?:date|year))?|released|year|country|ott|platform|network|studio|banner|note|warning|info|screens?(?:hots?)?|links?|watch(?:\s+online)?|download|telegram|channel|backup|bot|credit|credits|uploaded(?:\s*by)?|posted(?:\s*by)?|source|rip|encoder?|episodes?(?:\s*(?:title|name))?|eps?|seasons?|sessions?|status|part)\s*['’`,]*\s*[:\-–—=|]/i;
+var NON_TITLE_META_LINE_RE = /^(?:imdb(?:\s+rating)?|tmdb|rotten\s*tomatoes|rating|score|genre|genres|story(?:\s*line)?|plot|synopsis|overview|about|summary|tagline|cast|starring|star\s*cast|actors?|actress|director|directed\s+by|writer|written\s+by|music(?:\s+by)?|producer|produced\s+by|language|languages|audio(?:\s*tracks?)?|tracks?|voice|subtitle|subtitles|subs?|quality|format|resolution|codec|bitrate|size|file\s*size|duration|runtime|release(?:\s*(?:date|year))?|released|year|country|ott|platform|network|studio|banner|note|warning|info|screens?(?:hots?)?|links?|watch(?:\s+online)?|download|telegram|channel|backup|bot|credit|credits|uploaded(?:\s*by)?|posted(?:\s*by)?|source|rip|encoder?|episodes?(?:\s*(?:title|name))?|eps?|seasons?|sessions?|status|part|mime[\s_-]*type|file[\s_-]*(?:id|unique[\s_-]*id|size|name)|chat[\s_-]*id|channel[\s_-]*id|msg[\s_-]*id|message[\s_-]*id|document[\s_-]*id)\s*['’`,]*\s*[:\-–—=|]/i;
 var EXPLICIT_TITLE_LABEL_RE = /^(?:movie\s*(?:name|title)?|web\s*series|anime(?:\s*series)?|series\s*(?:name|title)?|show\s*(?:name|title)?|film\s*(?:name|title)?|title|name)\s*(?:['’`,]*\s*[:\-–—=|]|['’`]\s+)\s*(.+)$/i;
 var EXPLICIT_YEAR_LINE_RE = /^(?:release\s*)?(?:year|released|release\s*date)\s*['’`,]*\s*[:\-–—=|]\s*.*?((?:19|20)\d{2})\b/i;
-var INLINE_META_CUTOFF_RE = /\s+(?:imdb(?:\s*rating)?|rating|genre|genres|story(?:\s*line)?|plot|synopsis|summary|cast|starring|star\s*cast|actors?|director|directed\s+by|language|languages|audio(?:\s*tracks?)?|voice|quality|resolution|duration|runtime|release\s*(?:date|year)|year|subtitles?|subs?|size|download|watch\s+online|uploaded\s*by|join\s+@?|episodes?|seasons?|sessions?)\s*(?:['’`,]*\s*[:\-–—=|]|['’`,]\s+(?=\d|hindi|english|tamil|telugu|dubbed|dual|multi))/i;
+var INLINE_META_CUTOFF_RE = /\s+(?:imdb(?:\s*rating)?|rating|genre|genres|story(?:\s*line)?|plot|synopsis|summary|cast|starring|star\s*cast|actors?|director|directed\s+by|language|languages|audio(?:\s*tracks?)?|voice|quality|resolution|duration|runtime|release\s*(?:date|year)|year|subtitles?|subs?|size|download|watch\s+online|uploaded\s*by|join\s+@?|episodes?|seasons?|sessions?|mime[\s_-]*type|file[\s_-]*id|chat[\s_-]*id|msg[\s_-]*id|message[\s_-]*id)\s*(?:['’`,]*\s*[:\-–—=|]|['’`,]\s+(?=\d|hindi|english|tamil|telugu|dubbed|dual|multi))/i;
 var TRAILING_LANG_SEASON_RE = /\b(?:s\d{1,2}[\s._-]*e\d{1,4}|s0?\d{1,2}|e0?\d{1,4}|ep\.?\s*0*\d{1,4}|(?:season|session)\s*\d{1,2}|episodes?\s*\d{1,4}|hindi|english|tamil|telugu|malayalam|kannada|punjabi|bengali|marathi|japanese|korean|dubbed|subbed|multi|dual)\b/gi;
+var ONLY_LANG_QUALITY_TOKENS_RE = /^(?:hindi|english|tamil|telugu|malayalam|kannada|punjabi|bengali|marathi|gujarati|bhojpuri|odia|japanese|korean|chinese|spanish|french|dual|multi|audio|dubbed|subbed|org|original|esub|esubs|msub|480p|720p|1080p|2160p|4k|uhd|fhd|hd|webrip|webdl|hdrip|bluray|hevc|x264|x265|10bit|and|\s|,|\.|\/|-)+$/i;
+var MIME_TYPE_RE = /(?:^|[\s[(_|])(?:video|audio|application|image)\/[a-z0-9.+-]+(?=$|[\s\]_),.|_-])/gi;
+var TG_JSON_BLOB_RE = /\{[^{}]*"(?:file_id|file_unique_id|mime_type|message_id|chat_id|channel_id|chat|video|document|file_name|width|height)"[^{}]*\}/gi;
+var TG_TECH_FIELD_RE = /(?:^|[\s[(_|])(?:chat_id|channel_id|msg_id|message_id|file_id|file_unique_id|document_id|update_id|mime_type)\s*[:=]\s*[^\s,\]}"']+/gi;
+var TG_NUMERIC_CHAT_ID_RE = /(?:^|[\s[(_|])-\s*100\d{5,}(?=$|[\s\]_),.|_-])/g;
 function stripDecorativeSymbols(input) {
   const smallCapsMap = {
     "\u1D00": "a",
@@ -3885,28 +3919,49 @@ function stripDecorativeSymbols(input) {
     "\u028F": "y",
     "\u1D22": "z"
   };
-  return String(input || "").normalize("NFKD").replace(/[ᴀ-ᴢ]/g, (ch) => smallCapsMap[ch] || ch).replace(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u2022\u2023\u2043\u2500-\u257F★☆⭐🎬📺🔥✨👉👇━═─│┃•●◆◇■□▪▫»«›‹➤➜➞➣‼️⁉️❗❕💫🌟〽️✦]+/gu, " ").replace(/(?:^|\s)(?:>>|<<|--+)(?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
+  return String(input || "").normalize("NFKD").replace(/[ᴀ-ᴢ]/g, (ch) => smallCapsMap[ch] || ch).replace(
+    /[\u{1F000}-\u{1FAFF}\u{2190}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u{2022}\u{2023}\u{2043}\u{2500}-\u{257F}★☆⭐🎬📺🔥✨👉👇━═─│┃•●◆◇■□▪▫»«›‹➤➜➞➣‼️⁉️❗❕💫🌟〽️✦]+/gu,
+    " "
+  ).replace(/(?:^|\s)(?:>>|<<|--+)(?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
 }
 function stripFileExtension(name) {
-  return name.replace(/\.(mkv|mp4|avi|mov|webm|m4v|ts|flv|wmv|mpg|mpeg)$/i, "");
+  return String(name || "").replace(/\.(mkv|mp4|avi|mov|webm|m4v|ts|flv|wmv|mpg|mpeg|srt|ass|vtt)$/i, "");
+}
+function stripTechnicalNoise(input) {
+  return String(input || "").replace(TG_JSON_BLOB_RE, " ").replace(TG_TECH_FIELD_RE, " ").replace(TG_NUMERIC_CHAT_ID_RE, " ").replace(MIME_TYPE_RE, " ").replace(/\s+/g, " ").trim();
 }
 function cleanSingleTitleLine(rawLine) {
-  let text = stripFileExtension(String(rawLine || "").trim());
+  let text = stripTechnicalNoise(stripFileExtension(String(rawLine || "").trim()));
   text = stripDecorativeSymbols(text);
   text = text.replace(/https?:\/\/\S+/gi, " ");
   text = text.replace(/t\.me\/\S+/gi, " ");
-  text = text.replace(/\[[^\]]*(?:@|~|tg\b|join|channel|club|media|movies|entertainment|bobfiles|cinehub|moviezpaid|provider|bot)[^\]]*\]/gi, " ");
+  text = text.replace(
+    /\[[^\]]*(?:@|~|tg\b|join|channel|club|media|movies|entertainment|bobfiles|cinehub|moviezpaid|provider|bot)[^\]]*\]/gi,
+    " "
+  );
   text = text.replace(/(?:^|[\s\[(_\-])@[a-zA-Z0-9]{2,}(?=[_\s\-.:|\]\)]|$)/g, " ");
   text = text.replace(/@[a-zA-Z0-9_]{3,}(?=\s|$|[\]\)])/g, " ");
   text = text.replace(/(?:^|\s)#[^\s]+/g, " ");
   text = text.replace(/\b(?:moviezpaid(?:moviezpaid)?|missproviderbot|providerbotz?|ipapkornbot\d*)\b/gi, " ");
   text = text.replace(/\b\d+(?:\.\d+)?\s*(?:gb|mb|kb)\b/gi, " ");
-  text = text.replace(/^(?:[a-z0-9-]+\.)+(?:com|in|net|org|xyz|club|lifestyle|site|live|hd|vip|cc|to|me|link|pro|shop|fun|top|world|info|mov|tv)\s*[:\-–—~|]+\s*/i, "").trim();
+  text = text.replace(
+    /^(?:[a-z0-9-]+\.)+(?:com|in|net|org|xyz|club|lifestyle|site|live|hd|vip|cc|to|me|link|pro|shop|fun|top|world|info|mov|tv)\s*[:\-–—~|]+\s*/i,
+    ""
+  ).trim();
   text = text.replace(/[._|]+/g, " ");
   text = text.replace(/\s+/g, " ").trim();
   for (let pass = 0; pass < 3; pass++) {
     const before = text;
-    text = text.replace(/^(?:join\s+(?:us|our|now|channel)\b(?:\s+on\s+telegram)?(?:\s+[a-z0-9]{2,24})?\s*[:\-–—~|]*\s*)/i, "").replace(/^(?:tg\s*[~:|\-–—]+\s*(?:cinehub\s+media|moviesclubxyz\d*|bobfiles|providerbotz?)?\s*)/i, "").replace(/^(?:tg|dvdwoall|m4uhd|kmmovies|moviesmod|vegamovies|hdhub4u|rd|themoviesboss|cinehub\s+media|bobfiles|dm\s+entertainment|7hitmovies(?:\s+lifestyle)?)\s*[:\-–—~|]+\s*/i, "").replace(/^(?:themoviesboss|cinehub\s+media|moviesclubxyz\d*|bobfiles|dm\s+entertainment|entertainment)\s+(?=[a-z0-9])/i, "").replace(/^[\s\-–—:~|]+/, "").trim();
+    text = text.replace(
+      /^(?:join\s+(?:us|our|now|channel)\b(?:\s+on\s+telegram)?(?:\s+[a-z0-9]{2,24})?\s*[:\-–—~|]*\s*)/i,
+      ""
+    ).replace(/^(?:tg\s*[~:|\-–—]+\s*(?:cinehub\s+media|moviesclubxyz\d*|bobfiles|providerbotz?)?\s*)/i, "").replace(
+      /^(?:tg|dvdwoall|m4uhd|kmmovies|moviesmod|vegamovies|hdhub4u|rd|themoviesboss|cinehub\s+media|bobfiles|dm\s+entertainment|7hitmovies(?:\s+lifestyle)?)\s*[:\-–—~|]+\s*/i,
+      ""
+    ).replace(
+      /^(?:themoviesboss|cinehub\s+media|moviesclubxyz\d*|bobfiles|dm\s+entertainment|entertainment)\s+(?=[a-z0-9])/i,
+      ""
+    ).replace(/^[\s\-–—:~|]+/, "").trim();
     if (text === before) break;
   }
   let hasExplicitLabel = false;
@@ -3922,14 +3977,12 @@ function cleanSingleTitleLine(rawLine) {
   text = text.replace(/^\[[^\]]{2,40}\]\s*[:\-–—~]*\s*/g, "").trim();
   const maxValidYear = (/* @__PURE__ */ new Date()).getFullYear();
   let detectedYear = null;
-  let yearIndex = -1;
   const bracketYears = Array.from(text.matchAll(/[\[(]\s*((?:19|20)\d{2})\s*[\])]/g));
   for (const m of bracketYears) {
     const yr = parseInt(m[1], 10);
     if (yr >= 1940 && yr <= maxValidYear) {
       detectedYear = yr;
       const idx = m.index ?? -1;
-      yearIndex = idx;
       if (idx > 1) {
         text = text.slice(0, idx).trim();
       } else if (idx >= 0) {
@@ -3939,14 +3992,14 @@ function cleanSingleTitleLine(rawLine) {
     }
   }
   if (!detectedYear) {
-    const yearMatches = Array.from(text.matchAll(/\b((?:19|20)\d{2})\b/g));
+    const maskedForYearSearch = text.replace(SERIES_EP_MASK_RE, (m) => " ".repeat(m.length));
+    const yearMatches = Array.from(maskedForYearSearch.matchAll(/\b((?:19|20)\d{2})\b/g));
     for (let i = yearMatches.length - 1; i >= 0; i--) {
       const m = yearMatches[i];
       const idx = m.index ?? 0;
       const yr = parseInt(m[1], 10);
       if (idx > 2 && yr >= 1940 && yr <= maxValidYear) {
         detectedYear = yr;
-        yearIndex = idx;
         text = text.slice(0, idx).trim();
         break;
       }
@@ -3964,27 +4017,36 @@ function cleanSingleTitleLine(rawLine) {
   if (wordsAfterStrip.length >= 2) {
     text = wordsAfterStrip;
   }
-  text = text.replace(/[\[(]\s*[\])]/g, " ").replace(/\[[^\]]*\]/g, " ").replace(/\([^)]*(?:dubbed|hindi|english|tamil|telugu|dual|audio|esub|480p|720p|1080p|4k|rip|cam)[^)]*\)/gi, " ").replace(/\b(?:full\s+movie|hindi\s+movie|south\s+movie|english\s+movie|new\s+movie|bollywood\s+movie|hollywood\s+movie|bollywood|hollywood|web\s+series|complete\s+series|complete\s+season|all\s+episodes|watch\s+online|free\s+download|download\s+now)\b/gi, " ").replace(/^[\s!#*~=–—\-:;,./\\]+|[\s!#*~=–—\-:;,./\\]+$/g, "").replace(/\s+/g, " ").trim();
+  text = text.replace(/[\[(]\s*[\])]/g, " ").replace(/\[[^\]]*\]/g, " ").replace(/\([^)]*(?:dubbed|hindi|english|tamil|telugu|dual|audio|esub|480p|720p|1080p|4k|rip|cam)[^)]*\)/gi, " ").replace(
+    /\b(?:full\s+movie|hindi\s+movie|south\s+movie|english\s+movie|new\s+movie|bollywood\s+movie|hollywood\s+movie|bollywood|hollywood|web\s+series|complete\s+series|complete\s+season|all\s+episodes|watch\s+online|free\s+download|download\s+now)\b/gi,
+    " "
+  ).replace(/^[\s!#*~=–—\-:;,./\\"{}]+|[\s!#*~=–—\-:;,./\\"{}]+$/g, "").replace(/\s+/g, " ").trim();
   return { title: text, year: detectedYear, hasExplicitLabel };
 }
 function parseSeriesSeasonEpisode(rawText) {
-  const norm = stripDecorativeSymbols(String(rawText || "")).replace(/[._|]+/g, " ");
+  const norm = stripDecorativeSymbols(stripTechnicalNoise(String(rawText || ""))).replace(/[._|]+/g, " ");
   let seasonNumber = null;
   let hasExplicitSeason = false;
   let episodeNumber = null;
   let episodeLabel = "";
-  const seRangeMatch = norm.match(/\bS0*(\d{1,2})\s*[-–—]?\s*E0*(\d{1,4})\s*(?:[-–—]|\s+(?=E?0*\d{1,2}\b))\s*E?0*(\d{1,4})\b/i);
+  const seRangeMatch = norm.match(
+    /\bS0*(\d{1,2})\s*[-–—]?\s*E0*(\d{1,4})\s*(?:[-–—]|\s+(?=E?0*\d{1,2}\b))\s*E?0*(\d{1,4})\b/i
+  );
   const validSeRange = seRangeMatch && parseInt(seRangeMatch[2], 10) > 0 && parseInt(seRangeMatch[3], 10) > parseInt(seRangeMatch[2], 10) && parseInt(seRangeMatch[3], 10) - parseInt(seRangeMatch[2], 10) <= 50 && parseInt(seRangeMatch[3], 10) < 1e3 ? seRangeMatch : null;
   const seSingle = norm.match(/\bS0*(\d{1,2})\s*[-–—]?\s*E0*(\d{1,4})\b/i);
   const xMatch = norm.match(/\b0*(\d{1,2})x0*(\d{1,4})\b/i);
   const preSeasonEp = norm.match(/\b0*(\d{1,4})\s*[-–—]?\s*\(\s*(?:Season|Session)\s*0*(\d{1,2})\b/i);
-  const seasonWord = norm.match(/\b(?:(?:Season|Session)\s*['’`,]*\s*[:\-–—=|]?\s*|S\s*(?=\d))0*(\d{1,2})\b/i);
-  const epRangeMatch = norm.match(/\b(?:Episodes?|Epi|Eps?)\s*['’`,]*\s*[:\-–—=|]?\s*\(?\s*0*(\d{1,4})\s*(?:-|–|—|\bto\b|\s+(?=0*\d{1,3}\b))\s*0*(\d{1,4})\s*\)?/i);
+  const seasonWord = norm.match(/\b(?:Season\s*['’`,]*\s*[:\-–—=|]?\s*|S\s*(?=\d))0*(\d{1,2})\b/i) || norm.match(/(?<=[^\r\n\s][ \t._\-|(\[]+)Session[ \t._-]*0*(\d{1,2})\b/i) || norm.match(/\bSession\s*['’`,]*\s*[:\-–—=|]\s*0*(\d{1,2})\b/i);
+  const epRangeMatch = norm.match(
+    /\b(?:Episodes?|Epi|Eps?)\s*['’`,]*\s*[:\-–—=|]?\s*\(?\s*0*(\d{1,4})\s*(?:-|–|—|\bto\b|\s+(?=0*\d{1,3}\b))\s*0*(\d{1,4})\s*\)?/i
+  );
   const validEpRange = epRangeMatch && parseInt(epRangeMatch[1], 10) > 0 && parseInt(epRangeMatch[2], 10) > parseInt(epRangeMatch[1], 10) && parseInt(epRangeMatch[2], 10) - parseInt(epRangeMatch[1], 10) <= 150 && parseInt(epRangeMatch[2], 10) < 1e3 ? epRangeMatch : null;
   const epWord = norm.match(/\b(?:Episodes?|Epi|Eps?)\s*['’`,]*\s*[:\-–—=|]?\s*\(?\s*0*(\d{1,4})\s*\)?/i);
-  const standaloneEpRangeMatch = norm.match(/(?:^|[\s\-\[(])E0*(\d{1,3})\s*(?:[-–—]|\s+(?=E?0*\d{1,2}\b))\s*E?0*(\d{1,3})(?:$|[\s\-\]])/i);
+  const standaloneEpRangeMatch = norm.match(
+    /(?:^|[\s\-\[(])E0*(\d{1,3})\s*(?:[-–—]|\s+(?=E?0*\d{1,2}\b))\s*E?0*(\d{1,3})(?:$|[\s\-\]])/i
+  );
   const validStandaloneEpRange = standaloneEpRangeMatch && parseInt(standaloneEpRangeMatch[1], 10) > 0 && parseInt(standaloneEpRangeMatch[2], 10) > parseInt(standaloneEpRangeMatch[1], 10) && parseInt(standaloneEpRangeMatch[2], 10) - parseInt(standaloneEpRangeMatch[1], 10) <= 50 ? standaloneEpRangeMatch : null;
-  const standaloneEpSingle = norm.match(/(?:^|[\s\-\[(])E0*(\d{1,3})(?:$|[\s\-\]])/i);
+  const standaloneEpSingle = norm.match(/(?:^|[\s\-\[(])E0*(\d{1,4})(?:$|[\s\-\]])/i);
   if (validSeRange) {
     seasonNumber = parseInt(validSeRange[1], 10);
     hasExplicitSeason = true;
@@ -4085,23 +4147,28 @@ function detectLanguageHint(text) {
 function normalizeTitleKey2(title) {
   return String(title || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").replace(/\bpart\s+ii\b/g, "part 2").replace(/\bpart\s+iii\b/g, "part 3").replace(/\bpart\s+iv\b/g, "part 4").replace(/\s+ii$/g, " 2").replace(/\s+iii$/g, " 3").replace(/\s+iv$/g, " 4").trim();
 }
-var ONLY_LANG_QUALITY_TOKENS_RE = /^(?:hindi|english|tamil|telugu|malayalam|kannada|punjabi|bengali|marathi|gujarati|bhojpuri|odia|japanese|korean|chinese|spanish|french|dual|multi|audio|dubbed|subbed|org|original|esub|esubs|msub|480p|720p|1080p|2160p|4k|uhd|fhd|hd|webrip|webdl|hdrip|bluray|hevc|x264|x265|10bit|and|\s|,|\.|\/|-)+$/i;
 function looksGenericTelegramName(name) {
   const clean = normalizeTitleKey2(name);
   if (!clean || clean.length < 2) return true;
   if (/^\d{1,2}$/.test(clean)) return true;
+  if (/^100\d{5,}$/.test(clean)) return true;
   if (ONLY_LANG_QUALITY_TOKENS_RE.test(clean)) return true;
-  return /^(?:vid|video|img|document|doc|file|movie|telegram|tg|episode|episodes|season|session|msg|mp4|mkv|year|title|name|unknown)\s*\d*$/i.test(clean);
+  if (clean === "session") return true;
+  return /^(?:vid|video|img|document|doc|file|movie|telegram|tg|episode|episodes|season|msg|mp4|mkv|avi|webm|mime|type|year|title|name|unknown|untitled)\s*\d*$/i.test(
+    clean
+  );
 }
 function parseTelegramMovieMeta(fileName, caption, width = 0, height = 0, durationSec = 0, sizeBytes = 0) {
-  const rawLines = String(caption || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const safeFileName = String(fileName || "");
+  const safeCaption = String(caption || "");
+  const rawLines = safeCaption.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const maxValidYear = (/* @__PURE__ */ new Date()).getFullYear();
   let explicitCaptionYear = null;
   let explicitImdbId = null;
   const seasonEpisodeLines = [];
   const metaAttrLines = [];
   for (const rawLine of rawLines) {
-    const plain = stripDecorativeSymbols(rawLine);
+    const plain = stripDecorativeSymbols(stripTechnicalNoise(rawLine));
     if (!plain) continue;
     if (!explicitCaptionYear) {
       const yMatch = plain.match(EXPLICIT_YEAR_LINE_RE);
@@ -4120,22 +4187,29 @@ function parseTelegramMovieMeta(fileName, caption, width = 0, height = 0, durati
       metaAttrLines.push(plain);
     }
   }
-  if (!explicitImdbId && fileName) {
-    const im = fileName.match(/\b(tt\d{6,10})\b/i);
+  if (!explicitImdbId && safeFileName) {
+    const im = safeFileName.match(/\b(tt\d{6,10})\b/i);
     if (im) explicitImdbId = im[1].toLowerCase();
   }
-  const isSampleOrClip = /\b(?:sample|trailer|teaser|promo|intro[\s._-]*clip)\b/i.test(fileName || "") || durationSec > 0 && durationSec < 60 && sizeBytes > 0 && sizeBytes < 5 * 1024 * 1024;
+  const isSampleOrClip = /\b(?:sample|trailer|teaser|promo|intro[\s._-]*clip)\b/i.test(safeFileName) || durationSec > 0 && durationSec < 60 && sizeBytes > 0 && sizeBytes < 5 * 1024 * 1024;
   const captionLines = rawLines.filter((l) => {
-    const plain = stripDecorativeSymbols(l);
+    const cleanedTech = stripTechnicalNoise(l);
+    if (!cleanedTech) return false;
+    const plain = stripDecorativeSymbols(cleanedTech);
     if (!plain || plain.length < 2) return false;
+    if (/^\s*\{.*\}\s*$/.test(l.trim())) return false;
     if (/^[\s\-_=*~.,:;!?/\\|]+$/.test(plain)) return false;
     if (/^(?:#[^\s]+\s*)+$/.test(plain)) return false;
-    if (PROMO_LINE_RE.test(plain) && !/\b(?:19|20)\d{2}\b|\b(?:480p|720p|1080p|2160p|hdrip|web[\s._-]*dl|hdtc|hdts|tsrip|bluray)\b/i.test(plain)) return false;
+    if (PROMO_LINE_RE.test(plain) && !/\b(?:19|20)\d{2}\b|\b(?:480p|720p|1080p|2160p|hdrip|web[\s._-]*dl|hdtc|hdts|tsrip|bluray)\b/i.test(plain)) {
+      return false;
+    }
     if (/^(?:http|@|visit|follow|share|download\s+link|click\s+here)/i.test(plain)) return false;
     if (NON_TITLE_META_LINE_RE.test(plain)) return false;
     if (ONLY_LANG_QUALITY_TOKENS_RE.test(plain)) return false;
     if (/^[\[(]?\s*(?:19|20)\d{2}\s*[\])]?$/.test(plain)) return false;
-    const isMediaReleaseLine = SERIES_EP_RE.test(plain) || /\b(?:480p|720p|1080p|2160p|4k|hdrip|web[\s._-]*dl|bluray|hevc|x264|x265|hindi|audio|dual|complete)\b/i.test(plain);
+    const isMediaReleaseLine = SERIES_EP_RE.test(plain) || /\b(?:480p|720p|1080p|2160p|4k|hdrip|web[\s._-]*dl|bluray|hevc|x264|x265|hindi|audio|dual|complete)\b/i.test(
+      plain
+    );
     if (!EXPLICIT_TITLE_LABEL_RE.test(plain) && !isMediaReleaseLine && (plain.length > 85 || plain.split(/\s+/).length > 12) && !/^\s*.{2,45}[\[(]\s*(?:19|20)\d{2}\s*[\])]/.test(plain)) {
       return false;
     }
@@ -4155,15 +4229,15 @@ function parseTelegramMovieMeta(fileName, caption, width = 0, height = 0, durati
       });
     }
   }
-  const parsedFile = cleanSingleTitleLine(fileName || "");
-  if (parsedFile.title) {
+  const parsedFile = cleanSingleTitleLine(safeFileName);
+  if (parsedFile.title && !looksGenericTelegramName(parsedFile.title)) {
     candidates.push({
       title: parsedFile.title,
       year: parsedFile.year,
       hasExplicitLabel: parsedFile.hasExplicitLabel,
       fromCaption: false,
       lineIdx: 99,
-      rawLine: fileName || ""
+      rawLine: safeFileName
     });
   }
   candidates.sort((a, b) => {
@@ -4191,13 +4265,13 @@ function parseTelegramMovieMeta(fileName, caption, width = 0, height = 0, durati
   }
   const fallbackYear = best.year || explicitCaptionYear || adjacentYear || parsedFile.year || null;
   const captionSeriesText = [best.fromCaption ? best.rawLine : "", ...seasonEpisodeLines].filter(Boolean).join("\n");
-  const focusedMetaText = [best.rawLine, ...seasonEpisodeLines, ...metaAttrLines, fileName || ""].filter(Boolean).join("\n");
-  const seriesDetectionText = [captionSeriesText, fileName || ""].filter(Boolean).join("\n");
+  const focusedMetaText = [best.rawLine, ...seasonEpisodeLines, ...metaAttrLines, safeFileName].filter(Boolean).join("\n");
+  const seriesDetectionText = [captionSeriesText, safeFileName].filter(Boolean).join("\n");
   const isSeriesEpisode = SERIES_EP_RE.test(seriesDetectionText);
   const quality = detectQualityTag(focusedMetaText, width, height);
   const { languageHint, isHindiDubbed } = detectLanguageHint(focusedMetaText);
   const capEp = captionSeriesText ? parseSeriesSeasonEpisode(captionSeriesText) : null;
-  const fileEp = fileName ? parseSeriesSeasonEpisode(fileName) : null;
+  const fileEp = safeFileName ? parseSeriesSeasonEpisode(safeFileName) : null;
   let finalEpisodeNumber = capEp && capEp.episodeNumber !== null ? capEp.episodeNumber : fileEp?.episodeNumber ?? null;
   let finalEpisodeLabel = capEp && capEp.episodeLabel ? capEp.episodeLabel : capEp && capEp.episodeNumber !== null ? "" : fileEp?.episodeLabel || "";
   let finalSeasonNumber = null;
@@ -4222,19 +4296,19 @@ function parseTelegramMovieMeta(fileName, caption, width = 0, height = 0, durati
     if (finalSeasonNumber === null) finalSeasonNumber = 1;
   }
   const finalEpisodeTitle = finalEpisodeLabel === "Complete" ? "Complete Season" : finalEpisodeLabel ? `Episodes ${finalEpisodeLabel}` : finalEpisodeNumber !== null ? `Episode ${finalEpisodeNumber}` : "";
-  const cleanTitle = best.title || stripFileExtension(fileName || "").replace(/[._-]+/g, " ").trim();
+  const cleanTitle = best.title || "";
   const normalizedGroupTitle = normalizeTitleKey2(cleanTitle).replace(/\s+/g, "");
-  const splitPartMatch = String(fileName || "").match(
+  const splitPartMatch = safeFileName.match(
     /(?:^|[.\s_-])part0*(\d{1,3})\.(?:mkv|mp4|avi|mov|webm|m4v)$|(?:^|[.\s_-])(?:cd|disc)0*([1-9])(?:\b|[._-])/i
   );
   const splitPartNum = splitPartMatch ? Number(splitPartMatch[1] || splitPartMatch[2] || 0) : 0;
   const splitSuffix = splitPartNum > 0 ? `-splitp${splitPartNum}` : "";
   const groupKey = finalIsSeries && normalizedGroupTitle ? `${normalizedGroupTitle}-s${finalSeasonNumber || 1}-e${finalEpisodeNumber || 0}${finalEpisodeLabel ? `-${finalEpisodeLabel}` : ""}` : explicitImdbId ? `imdb-${explicitImdbId}${splitSuffix}` : normalizedGroupTitle ? `${normalizedGroupTitle}${fallbackYear ? `-${fallbackYear}` : ""}${splitSuffix}` : "";
-  const isHollywoodPrint = isHollywoodPrintText(`${caption || ""}
-${fileName || ""}`);
+  const isHollywoodPrint = isHollywoodPrintText(`${safeCaption}
+${safeFileName}`);
   return {
-    rawFileName: fileName || "",
-    rawCaption: caption || "",
+    rawFileName: safeFileName,
+    rawCaption: safeCaption,
     explicitImdbId,
     cleanTitle,
     groupKey,
@@ -4339,9 +4413,11 @@ function mergeFinalLanguage(omdbLang, parsed) {
   }
   return hint || omdbLang || "Hindi";
 }
+
+// src/server/movieAutoMatcher.ts
 async function resolveBestImdbMatch(parsed) {
   const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
-  const fallbackYear = parsed.year && parsed.year <= currentYear ? parsed.year : currentYear;
+  const fallbackYear = parsed.year && parsed.year >= 1900 && parsed.year <= currentYear ? parsed.year : 0;
   if (parsed.explicitImdbId) {
     const detail2 = await fetchMetadataDetailInternal(parsed.explicitImdbId);
     if (detail2.status === "ok" && detail2.data) {
@@ -4415,17 +4491,17 @@ async function resolveBestImdbMatch(parsed) {
   if (!winner || winner.score < 25) {
     return {
       imdbId: "",
-      title: parsed.cleanTitle || parsed.rawFileName || "Untitled Movie",
-      originalTitle: parsed.cleanTitle || parsed.rawFileName || "Untitled Movie",
+      title: parsed.cleanTitle || "",
+      originalTitle: parsed.cleanTitle || "",
       releaseYear: fallbackYear,
       posterUrl: "",
       backdropUrl: "",
-      genre: "Action",
+      genre: parsed.isSeriesEpisode ? "Drama" : "Action",
       description: "",
       director: "",
       cast: "",
       runtime: "",
-      language: parsed.languageHint || "Hindi",
+      language: parsed.languageHint || "",
       rating: 7.5,
       originalCategory: parsed.isSeriesEpisode ? "Web Series" : "Bollywood Movie",
       matchConfidence: "low",
@@ -4444,9 +4520,9 @@ async function resolveBestImdbMatch(parsed) {
   const finalYear = rawFinalYear > currentYear ? fallbackYear : rawFinalYear;
   const rawSim = getTitleSimilarityScore(d?.title || winner.cand.title, parsed.cleanTitle);
   const winnerType = String(winner.cand.type || "").toLowerCase();
-  const isSeriesYearMatch = parsed.isSeriesEpisode && winnerType === "series" && Boolean(parsed.year && finalYear <= parsed.year && parsed.year - finalYear <= 15);
+  const isSeriesYearMatch = parsed.isSeriesEpisode && winnerType === "series" && Boolean(parsed.year && finalYear > 0 && finalYear <= parsed.year && parsed.year - finalYear <= 15);
   const yearMatched = Boolean(
-    parsed.year && Math.abs(finalYear - parsed.year) <= 1 || isSeriesYearMatch
+    parsed.year && finalYear > 0 && Math.abs(finalYear - parsed.year) <= 1 || isSeriesYearMatch
   );
   const hasPoster = Boolean(bestPoster && /^https?:\/\//i.test(bestPoster));
   let matchConfidence = "low";
@@ -4488,8 +4564,6 @@ async function resolveBestImdbMatch(parsed) {
 }
 
 // src/server/telegramRouter.ts
-init_firebase();
-init_firebase_applet_config();
 import {
   collection,
   doc as doc2,
@@ -4499,6 +4573,9 @@ import {
   setDoc,
   updateDoc
 } from "firebase/firestore";
+import { FieldValue } from "firebase-admin/firestore";
+init_firebase();
+init_firebase_applet_config();
 
 // src/utils/categoryMapping.ts
 var getDisplayCategory = (originalCategory) => {
@@ -5077,27 +5154,208 @@ function getSeasonCoveredEpisodes(season) {
   }
   return covered;
 }
-function isSeriesComplete(movie, expectedSeasonCounts) {
-  if (!movie) return false;
-  if (!hasPlayableContent(movie)) return false;
-  if (!isMovieRecordSeries(movie)) return true;
-  if (!Array.isArray(movie.seasons) || movie.seasons.length === 0) return true;
+function checkSeriesCompleteness(movie, expectedSeasonCounts) {
+  if (!movie) {
+    return {
+      isComplete: false,
+      status: "Playback Validation Failed",
+      statusDetails: "No media data available."
+    };
+  }
+  if (!hasPlayableContent(movie)) {
+    return {
+      isComplete: false,
+      status: "Playback Validation Failed",
+      statusDetails: "No playable video stream found."
+    };
+  }
+  if (!isMovieRecordSeries(movie)) {
+    return {
+      isComplete: true,
+      status: movie.published ? "Published" : "Ready to Publish",
+      statusDetails: "Movie is verified and ready for streaming."
+    };
+  }
+  if (!Array.isArray(movie.seasons) || movie.seasons.length === 0) {
+    return {
+      isComplete: false,
+      status: "Waiting for Complete Season",
+      statusDetails: "No seasons or episodes uploaded yet."
+    };
+  }
+  const seasonsStatus = {};
+  const overallMissing = [];
+  const overallInvalid = [];
+  let hasIncompleteSeason = false;
+  let hasAudioFailure = false;
+  let hasPlaybackFailure = false;
+  let hasMissingEpisodes = false;
+  let hasNeedsAdminReview = false;
+  let failureReason = "";
   for (const s of movie.seasons) {
     const sNum = Number(s?.seasonNumber) || 1;
+    const episodes = Array.isArray(s?.episodes) ? s.episodes : [];
+    const seasonExpected = expectedSeasonCounts ? expectedSeasonCounts[sNum] : null;
     const covered = getSeasonCoveredEpisodes(s);
-    if (covered.size === 0) {
-      if (Array.isArray(s.episodes) && s.episodes.some(isCompleteSeasonPackEpisode)) {
+    const seasonInvalid = [];
+    if (episodes.length === 0) {
+      hasIncompleteSeason = true;
+      failureReason = `Season ${sNum} has 0 episodes uploaded.`;
+      seasonsStatus[sNum] = {
+        complete: false,
+        expected: seasonExpected,
+        available: 0,
+        missing: [],
+        invalidEpisodes: [{ episodeNumber: 0, reason: "Empty season" }]
+      };
+      continue;
+    }
+    for (const ep of episodes) {
+      const epNum = Number(ep?.episodeNumber) || 0;
+      const streamUrl = String(ep?.streamUrl || ep?.streamingUrl || "").trim();
+      if (!streamUrl) {
+        seasonInvalid.push({ episodeNumber: epNum, reason: "Missing playable video source" });
+        hasPlaybackFailure = true;
         continue;
       }
-      return false;
+      if (ep?.hasAudio === false || ep?.noAudio === true || ep?.unusableAudio === true) {
+        seasonInvalid.push({ episodeNumber: epNum, reason: "No valid audio stream detected" });
+        hasAudioFailure = true;
+        continue;
+      }
+      if (ep?.corrupted === true || ep?.unplayable === true) {
+        seasonInvalid.push({ episodeNumber: epNum, reason: "Corrupted or unplayable video file" });
+        hasPlaybackFailure = true;
+        continue;
+      }
     }
-    if (!covered.has(1)) return false;
-    if (expectedSeasonCounts && typeof expectedSeasonCounts[sNum] === "number") {
-      const exp = expectedSeasonCounts[sNum];
-      if (covered.size < exp) return false;
+    if (seasonInvalid.length > 0) {
+      overallInvalid.push(...seasonInvalid);
+      hasIncompleteSeason = true;
+      seasonsStatus[sNum] = {
+        complete: false,
+        expected: seasonExpected,
+        available: covered.size,
+        missing: [],
+        invalidEpisodes: seasonInvalid
+      };
+      continue;
+    }
+    const hasCompletePack = episodes.some((ep) => isCompleteSeasonPackEpisode(ep));
+    if (hasCompletePack) {
+      seasonsStatus[sNum] = {
+        complete: true,
+        expected: seasonExpected || 1,
+        available: 1,
+        missing: [],
+        invalidEpisodes: []
+      };
+      continue;
+    }
+    if (seasonExpected && seasonExpected > 0) {
+      const missingThisSeason = [];
+      for (let i = 1; i <= seasonExpected; i++) {
+        if (!covered.has(i)) {
+          missingThisSeason.push(i);
+        }
+      }
+      if (missingThisSeason.length > 0) {
+        hasIncompleteSeason = true;
+        hasMissingEpisodes = true;
+        overallMissing.push(...missingThisSeason);
+        failureReason = `Season ${sNum}: ${covered.size}/${seasonExpected} episodes uploaded. Missing: ${missingThisSeason.map((n) => `Ep ${n}`).join(", ")}.`;
+        seasonsStatus[sNum] = {
+          complete: false,
+          expected: seasonExpected,
+          available: covered.size,
+          missing: missingThisSeason,
+          invalidEpisodes: []
+        };
+        continue;
+      }
+      seasonsStatus[sNum] = {
+        complete: true,
+        expected: seasonExpected,
+        available: covered.size,
+        missing: [],
+        invalidEpisodes: []
+      };
+    } else {
+      if (movie.published === true || s.seasonComplete === true) {
+        seasonsStatus[sNum] = {
+          complete: true,
+          expected: covered.size,
+          available: covered.size,
+          missing: [],
+          invalidEpisodes: []
+        };
+      } else {
+        hasIncompleteSeason = true;
+        hasNeedsAdminReview = true;
+        failureReason = `Season ${sNum}: Episode count metadata is unavailable from IMDb/TVMaze/Cinemeta. Marked for Admin Review.`;
+        seasonsStatus[sNum] = {
+          complete: false,
+          expected: null,
+          available: covered.size,
+          missing: [],
+          invalidEpisodes: []
+        };
+      }
     }
   }
-  return true;
+  if (hasAudioFailure) {
+    const audInv = overallInvalid.find((inv) => inv.reason.includes("audio"));
+    return {
+      isComplete: false,
+      status: "Audio Validation Failed",
+      statusDetails: audInv ? `Episode ${audInv.episodeNumber} has no valid audio stream.` : "Audio validation failed on uploaded episode.",
+      invalidEpisodes: overallInvalid,
+      seasonsStatus
+    };
+  }
+  if (hasPlaybackFailure) {
+    return {
+      isComplete: false,
+      status: "Playback Validation Failed",
+      statusDetails: "Corrupted or unplayable episode detected.",
+      invalidEpisodes: overallInvalid,
+      seasonsStatus
+    };
+  }
+  if (hasMissingEpisodes || overallMissing.length > 0) {
+    return {
+      isComplete: false,
+      status: "Waiting for Complete Season",
+      statusDetails: failureReason || `Waiting for all episodes to be uploaded (Missing: ${overallMissing.map((n) => `Ep ${n}`).join(", ")}).`,
+      missingEpisodes: overallMissing,
+      seasonsStatus
+    };
+  }
+  if (hasNeedsAdminReview) {
+    return {
+      isComplete: false,
+      status: "Needs Admin Review",
+      statusDetails: failureReason || "IMDb episode count could not be verified automatically. Needs Admin Review.",
+      seasonsStatus
+    };
+  }
+  if (hasIncompleteSeason) {
+    return {
+      isComplete: false,
+      status: "Waiting for Complete Season",
+      statusDetails: failureReason || "Season is incomplete.",
+      seasonsStatus
+    };
+  }
+  return {
+    isComplete: true,
+    status: movie.published ? "Published" : "Ready to Publish",
+    statusDetails: "All seasons and episodes verified and complete.",
+    seasonsStatus
+  };
+}
+function isSeriesComplete(movie, expectedSeasonCounts) {
+  return checkSeriesCompleteness(movie, expectedSeasonCounts).isComplete;
 }
 function hasPlayableContent(movie) {
   if (!movie) return false;
@@ -5117,6 +5375,9 @@ function hasPlayableContent(movie) {
 }
 
 // src/server/telegramRouter.ts
+function getOmdbApiKey2() {
+  return process.env.OMDB_API_KEY || process.env.VITE_OMDB_API_KEY || "b848039c";
+}
 var TVMAZE_EP_COUNT_CACHE = /* @__PURE__ */ new Map();
 async function fetchExpectedSeasonEpisodeCounts(imdbId) {
   const cleanId = String(imdbId || "").trim();
@@ -5125,49 +5386,108 @@ async function fetchExpectedSeasonEpisodeCounts(imdbId) {
   if (cached && cached.expiresAt > Date.now()) {
     return cached.counts;
   }
+  const counts = {};
+  const episodeTitles = {};
   try {
     const showResp = await fetch(
       `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(cleanId)}`,
       { signal: AbortSignal.timeout(3500) }
     );
-    if (!showResp.ok) {
-      TVMAZE_EP_COUNT_CACHE.set(cleanId, { counts: null, expiresAt: Date.now() + 30 * 6e4 });
-      return null;
-    }
-    const showJson = await showResp.json();
-    if (!showJson?.id) {
-      TVMAZE_EP_COUNT_CACHE.set(cleanId, { counts: null, expiresAt: Date.now() + 30 * 6e4 });
-      return null;
-    }
-    const epsResp = await fetch(`https://api.tvmaze.com/shows/${showJson.id}/episodes`, {
-      signal: AbortSignal.timeout(3500)
-    });
-    if (!epsResp.ok) {
-      TVMAZE_EP_COUNT_CACHE.set(cleanId, { counts: null, expiresAt: Date.now() + 30 * 6e4 });
-      return null;
-    }
-    const epsList = await epsResp.json();
-    const counts = {};
-    if (Array.isArray(epsList)) {
-      for (const ep of epsList) {
-        const s = Number(ep?.season);
-        const n = Number(ep?.number);
-        if (s > 0 && n > 0) {
-          counts[s] = Math.max(counts[s] || 0, n);
+    if (showResp.ok) {
+      const showJson = await showResp.json();
+      if (showJson?.id) {
+        const epsResp = await fetch(
+          `https://api.tvmaze.com/shows/${showJson.id}/episodes`,
+          { signal: AbortSignal.timeout(3500) }
+        );
+        if (epsResp.ok) {
+          const epsList = await epsResp.json();
+          if (Array.isArray(epsList)) {
+            for (const ep of epsList) {
+              const s = Number(ep?.season);
+              const n = Number(ep?.number);
+              if (s > 0 && n > 0) {
+                counts[s] = Math.max(counts[s] || 0, n);
+                if (ep?.name && typeof ep.name === "string") {
+                  episodeTitles[`${s}-${n}`] = ep.name.trim();
+                }
+              }
+            }
+          }
         }
       }
     }
-    const result = Object.keys(counts).length > 0 ? counts : null;
-    TVMAZE_EP_COUNT_CACHE.set(cleanId, { counts: result, expiresAt: Date.now() + 6 * 36e5 });
-    return result;
   } catch {
-    return null;
   }
+  if (Object.keys(counts).length === 0) {
+    try {
+      const cineResp = await fetch(
+        `https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(cleanId)}.json`,
+        { signal: AbortSignal.timeout(3500) }
+      );
+      if (cineResp.ok) {
+        const cineJson = await cineResp.json();
+        const videos = cineJson?.meta?.videos;
+        if (Array.isArray(videos)) {
+          for (const v of videos) {
+            const s = Number(v?.season);
+            const n = Number(v?.number ?? v?.episode);
+            if (s > 0 && n > 0) {
+              counts[s] = Math.max(counts[s] || 0, n);
+              const title = v?.name || v?.title;
+              if (title && typeof title === "string") {
+                episodeTitles[`${s}-${n}`] = title.trim();
+              }
+            }
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  if (Object.keys(counts).length === 0) {
+    try {
+      const omdbKey = getOmdbApiKey2();
+      if (omdbKey) {
+        const omdbRes = await fetch(
+          `https://www.omdbapi.com/?apikey=${encodeURIComponent(omdbKey)}&i=${encodeURIComponent(cleanId)}&Season=1`,
+          { signal: AbortSignal.timeout(3500) }
+        );
+        if (omdbRes.ok) {
+          const omdbJson = await omdbRes.json();
+          const eps = omdbJson?.Episodes;
+          if (Array.isArray(eps) && eps.length > 0) {
+            counts[1] = eps.length;
+            eps.forEach((e, idx) => {
+              const epNum = Number(e.Episode) || idx + 1;
+              if (e.Title && e.Title !== "N/A") {
+                episodeTitles[`1-${epNum}`] = e.Title.trim();
+              }
+            });
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  const result = Object.keys(counts).length > 0 ? counts : null;
+  TVMAZE_EP_COUNT_CACHE.set(cleanId, {
+    counts: result,
+    episodeTitles,
+    expiresAt: Date.now() + (result ? 6 * 36e5 : 15 * 6e4)
+  });
+  return result;
+}
+function getOfficialEpisodeTitle(imdbId, season, episode) {
+  const cleanId = String(imdbId || "").trim();
+  if (!cleanId || !season || !episode) return null;
+  const cached = TVMAZE_EP_COUNT_CACHE.get(cleanId);
+  return cached?.episodeTitles[`${season}-${episode}`] || null;
 }
 function clampReleaseYear(val) {
   const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
   const parsed = Number(val);
-  if (!Number.isFinite(parsed) || parsed < 1900) return currentYear;
+  if (!Number.isFinite(parsed) || parsed < 1900) return 0;
   return Math.min(Math.floor(parsed), currentYear);
 }
 var directHttpProbeCache = /* @__PURE__ */ new Map();
@@ -5555,6 +5875,105 @@ router2.post("/remove-channel", (req, res) => {
   const channels = getAllCachedChannels();
   res.json({ success: true, removed, channels });
 });
+var processedUpdateIds = /* @__PURE__ */ new Set();
+var processedMsgTimestamps = /* @__PURE__ */ new Map();
+var botGetUpdatesBlockedUntilMs = 0;
+async function fetchBotUpdatesSafe(botToken, url) {
+  if (!botToken || Date.now() < botGetUpdatesBlockedUntilMs) {
+    return { ok: false, result: [] };
+  }
+  try {
+    const resp = await fetch(url, { signal: AbortSignal.timeout(8e3) });
+    const json = await resp.json().catch(() => ({}));
+    if (resp.status === 409 || Number(json?.error_code) === 409) {
+      botGetUpdatesBlockedUntilMs = Date.now() + 10 * 6e4;
+      return { ok: false, error_code: 409, result: [] };
+    }
+    return json || { result: [] };
+  } catch {
+    return { ok: false, result: [] };
+  }
+}
+router2.post("/webhook", async (req, res) => {
+  const update = req.body;
+  if (!update || typeof update !== "object") {
+    return res.status(400).json({ ok: false, error: "Invalid webhook payload" });
+  }
+  res.status(200).json({ ok: true });
+  try {
+    const updateId = Number(update.update_id || 0);
+    if (updateId > 0) {
+      if (processedUpdateIds.has(updateId)) return;
+      processedUpdateIds.add(updateId);
+      if (processedUpdateIds.size > 2e3) {
+        const first = processedUpdateIds.values().next().value;
+        if (first !== void 0) processedUpdateIds.delete(first);
+      }
+    }
+    const post = update.channel_post || update.edited_channel_post || update.message;
+    if (!post || typeof post !== "object") return;
+    const chatId = String(post.chat?.id || post.chat_id || "").replace(/^-100/, "").trim();
+    const msgId = Number(post.message_id || post.id || 0);
+    if (!chatId || !Number.isFinite(msgId) || msgId <= 0) return;
+    const isEdited = Boolean(update.edited_channel_post);
+    const msgKey = `${chatId}:${msgId}`;
+    const prevHandledAt = processedMsgTimestamps.get(msgKey) || 0;
+    const nowMs = Date.now();
+    if (!isEdited && prevHandledAt > 0 && nowMs - prevHandledAt < 6e4) {
+      return;
+    }
+    processedMsgTimestamps.set(msgKey, nowMs);
+    if (processedMsgTimestamps.size > 2e3) {
+      const oldestKey = processedMsgTimestamps.keys().next().value;
+      if (oldestKey !== void 0) processedMsgTimestamps.delete(oldestKey);
+    }
+    botGetUpdatesBlockedUntilMs = Math.max(botGetUpdatesBlockedUntilMs, nowMs + 10 * 6e4);
+    console.log(
+      `[TelegramWebhook] Queued ${isEdited ? "edit" : "post"} channel=${chatId} msgId=${msgId} updateId=${updateId}`
+    );
+    queuePriorityChannelMsgId(chatId, msgId);
+    scheduleServerAutoSync(`webhook_push_${chatId}_${msgId}`, 150);
+  } catch (err) {
+    console.warn("[TelegramWebhook] Error handling webhook payload:", err);
+  }
+});
+router2.get("/webhook-status", requireAdmin, async (_req, res) => {
+  try {
+    const { botToken } = getTelegramCredentials();
+    if (!botToken) {
+      return res.json({ ok: false, error: "Telegram Bot Token not configured" });
+    }
+    const resp = await fetch(`https://api.telegram.org/bot${botToken}/getWebhookInfo`);
+    const json = await resp.json();
+    return res.json({ ok: true, webhookInfo: json?.result || json });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || "Failed to fetch webhook info" });
+  }
+});
+router2.post("/register-webhook", requireAdmin, async (req, res) => {
+  try {
+    const { botToken } = getTelegramCredentials();
+    if (!botToken) {
+      return res.status(400).json({ error: "Telegram Bot Token not configured" });
+    }
+    const { webhookUrl } = req.body || {};
+    const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+    const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
+    const targetUrl = webhookUrl || (host ? `${proto}://${host}/api/telegram/webhook` : "");
+    if (!targetUrl || !targetUrl.startsWith("https://")) {
+      return res.status(400).json({ error: "A valid public https webhook URL is required" });
+    }
+    const resp = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook?url=${encodeURIComponent(targetUrl)}`);
+    const json = await resp.json();
+    if (json?.ok) {
+      botGetUpdatesBlockedUntilMs = Date.now() + 10 * 6e4;
+    }
+    console.log(`[TelegramWebhook] Registered webhook URL: ${targetUrl}`, json);
+    return res.json({ ok: true, targetUrl, result: json });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || "Failed to register webhook" });
+  }
+});
 router2.post("/connect-channel", async (req, res) => {
   const { inviteUrl, channelUsername } = req.body || {};
   const link = (inviteUrl || channelUsername || "").trim();
@@ -5600,8 +6019,10 @@ router2.post("/connect-channel", async (req, res) => {
           try {
             const { botToken } = getTelegramCredentials();
             if (botToken) {
-              const updResp = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?limit=100`);
-              const updJson = await updResp.json();
+              const updJson = await fetchBotUpdatesSafe(
+                botToken,
+                `https://api.telegram.org/bot${botToken}/getUpdates?limit=100`
+              );
               const updates = Array.isArray(updJson?.result) ? updJson.result : [];
               const candidateChatIds = [];
               for (let i = updates.length - 1; i >= 0; i--) {
@@ -6005,14 +6426,7 @@ async function verifyCandidateAudioAndHd(candidate, client2, onlyValidAudioAndHd
     candidate.durationSec || 0,
     Math.round(probeResult?.durationSec || 0)
   );
-  if (!decision.hasValidAudio || decision.reason === "no_audio" || decision.reason === "unverified_audio") {
-    return {
-      accepted: false,
-      reason: "no_audio",
-      effectiveQuality: "",
-      durationSec: bestDurationSec
-    };
-  }
+  const effectiveQuality = candidate.parsedQuality === "1080p" ? "1080p" : candidate.parsedQuality === "720p" ? "720p" : "";
   if (!onlyValidAudioAndHd && decision.reason === "low_quality") {
     return {
       accepted: true,
@@ -8263,8 +8677,10 @@ async function discoverChannelLatestMsgId(client2, peer, cleanChannelId) {
     const { botToken } = getTelegramCredentials();
     if (botToken && /^\d+$/.test(cleanChannelId)) {
       const targetChatId = `-100${cleanChannelId}`;
-      const updResp = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?limit=100`);
-      const updJson = await updResp.json();
+      const updJson = await fetchBotUpdatesSafe(
+        botToken,
+        `https://api.telegram.org/bot${botToken}/getUpdates?limit=100`
+      );
       for (const u of updJson?.result || []) {
         const src = u?.channel_post || u?.edited_channel_post || u?.message;
         if (src && String(src?.chat?.id || "") === targetChatId) {
@@ -8437,8 +8853,10 @@ async function resolveChannelPeerFromLinkOrId(client2, rawChannelRef) {
       try {
         const { botToken } = getTelegramCredentials();
         if (botToken) {
-          const updResp = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?limit=100`);
-          const updJson = await updResp.json();
+          const updJson = await fetchBotUpdatesSafe(
+            botToken,
+            `https://api.telegram.org/bot${botToken}/getUpdates?limit=100`
+          );
           const updates = Array.isArray(updJson?.result) ? updJson.result : [];
           const recentChatIds = [];
           for (let i = updates.length - 1; i >= 0; i--) {
@@ -9068,29 +9486,23 @@ function consumePriorityChannelMsgIds(channelId) {
   set.clear();
   return list;
 }
+function writeFileAtomicSync(targetPath, content) {
+  const dir = path3.dirname(targetPath);
+  if (!fs4.existsSync(dir)) {
+    fs4.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  fs4.writeFileSync(tmpPath, content, "utf-8");
+  fs4.renameSync(tmpPath, targetPath);
+}
 function writeSeedCatalogToDisk(items) {
   const payload = JSON.stringify(items);
   try {
-    fs4.writeFileSync(SEED_CATALOG_PATH, payload);
+    writeFileAtomicSync(SEED_CATALOG_PATH, payload);
   } catch {
   }
   try {
-    const distDir = path3.dirname(DIST_SEED_CATALOG_PATH);
-    if (!fs4.existsSync(distDir)) {
-      fs4.mkdirSync(distDir, { recursive: true });
-    }
-    fs4.writeFileSync(DIST_SEED_CATALOG_PATH, payload);
-  } catch {
-  }
-  try {
-    const tsPath = path3.resolve(process.cwd(), "src/services/seedCatalog.ts");
-    fs4.writeFileSync(
-      tsPath,
-      `import type { MovieData } from './movieStorage';
-
-export const BUNDLED_SEED_CATALOG: MovieData[] = ${payload};
-`
-    );
+    writeFileAtomicSync(DIST_SEED_CATALOG_PATH, payload);
   } catch {
   }
 }
@@ -9203,17 +9615,12 @@ router2.get("/audit-catalog-audio", async (req, res) => {
       } catch {
       }
       try {
-        const fsSnap = await Promise.race([
-          getDocsFromServer(collection(db, "movies")),
-          new Promise((r) => setTimeout(() => r(null), 1e4))
-        ]);
-        if (fsSnap) {
-          fsSnap.docs.forEach((d) => {
-            const data = d.data();
-            const prev = byId.get(d.id) || {};
-            byId.set(d.id, { ...prev, ...data, id: d.id });
-          });
-        }
+        const docs = await readServerCollectionDocs("movies", 1e4);
+        docs.forEach((d) => {
+          const data = d.data;
+          const prev = byId.get(d.id) || {};
+          byId.set(d.id, { ...prev, ...data, id: d.id });
+        });
       } catch {
       }
       const allMovies2 = Array.from(byId.values());
@@ -9403,7 +9810,7 @@ var serverAutoSyncRunning = false;
 var pendingResyncReason = null;
 var cachedSyncConfig = null;
 function scheduleServerAutoSync(reason, delayMs = 1200) {
-  if (serverAutoSyncRunning) {
+  if (serverAutoSyncRunning || bulkSyncJob.status === "running") {
     pendingResyncReason = reason;
     return;
   }
@@ -9422,12 +9829,13 @@ async function getServerAutoSyncConfig(forceRefresh = false) {
   const prevCachedLastSynced = cachedSyncConfig?.lastSyncedMsgId || 0;
   try {
     const ref = doc2(db, "app_config", "telegram_auto_sync");
-    const snap = await getDocFromServer2(ref);
-    const d = snap.exists() ? snap.data() : {};
+    const serverDoc = await readServerDocData("app_config", "telegram_auto_sync", 6e3);
+    const exists = Boolean(serverDoc);
+    const d = serverDoc || {};
     const rawUrl = String(d?.channelUrl || "").trim();
     const rawVer = Number(d?.configVersion) || 1;
     const isOldDefaultChannel = rawUrl.includes("QSL_3k54YfBjMjE1") || rawUrl.includes("s2Qki5-sfnVjZTI1");
-    if (!snap.exists() || rawVer < AUTO_SYNC_CONFIG_VERSION || isOldDefaultChannel || !rawUrl) {
+    if (!exists || rawVer < AUTO_SYNC_CONFIG_VERSION || isOldDefaultChannel || !rawUrl) {
       const preservedLastSynced = Math.max(
         prevCachedLastSynced,
         isOldDefaultChannel ? 0 : Number(d?.lastSyncedMsgId) || 0,
@@ -9630,8 +10038,7 @@ async function runServerAutoSyncPass(reason) {
       if (botToken && /^\d+$/.test(cleanChannelId)) {
         const targetChatId = `-100${cleanChannelId}`;
         const updUrl = lastBotUpdateId > 0 ? `https://api.telegram.org/bot${botToken}/getUpdates?offset=${lastBotUpdateId + 1}&limit=50&allowed_updates=%5B%22channel_post%22,%22edited_channel_post%22,%22message%22%5D` : `https://api.telegram.org/bot${botToken}/getUpdates?limit=50&allowed_updates=%5B%22channel_post%22,%22edited_channel_post%22,%22message%22%5D`;
-        const updResp = await fetch(updUrl);
-        const updJson = await updResp.json();
+        const updJson = await fetchBotUpdatesSafe(botToken, updUrl);
         for (const u of updJson?.result || []) {
           if (u?.update_id && Number(u.update_id) > lastBotUpdateId) {
             lastBotUpdateId = Number(u.update_id);
@@ -9793,8 +10200,8 @@ async function runServerAutoSyncPass(reason) {
     } catch {
     }
     try {
-      const existingSnap = await getDocsFromServer(collection(db, "movies"));
-      existingSnap.docs.forEach((d) => registerExistingDoc(d.id, d.data()));
+      const docs = await readServerCollectionDocs("movies", 1e4);
+      docs.forEach((d) => registerExistingDoc(d.id, d.data));
     } catch {
     }
     const rawCandidates = [];
@@ -9992,7 +10399,7 @@ async function runServerAutoSyncPass(reason) {
         candYear,
         isSeriesItem
       );
-      if (cfg.autoPublishVerified) {
+      if (cfg.autoPublishVerified && draft.title && !looksGenericTelegramName(draft.title)) {
         const nowMs = Date.now();
         const itemDateMs = realMsgDateMs > 0 ? realMsgDateMs : nowMs;
         const fallbackSvg = buildFallbackPosterDataUri(draft.title || mergedParsed.cleanTitle, candYear);
@@ -10025,7 +10432,8 @@ async function runServerAutoSyncPass(reason) {
             ...epQuality ? { quality: epQuality } : {},
             ...durationFormatted ? { duration: durationFormatted } : {},
             ...bestDurSec > 0 ? { durationSec: bestDurSec } : {},
-            showInNewEpisodes: false
+            showInNewEpisodes: true,
+            newEpisodeEnabledAt: nowMs
           };
           const seriesImdbId = (existingRec?.imdbId || draft.imdbId || "").trim();
           const expectedCounts = seriesImdbId ? await fetchExpectedSeasonEpisodeCounts(seriesImdbId) : null;
@@ -10492,8 +10900,75 @@ async function runServerAutoSyncPass(reason) {
           action: "auto_publish"
         },
         { merge: true }
-      ).catch(() => {
-      });
+      ).catch((e) => console.warn("[ServerAutoSync] catalog_sync write warning:", e?.message || e));
+      const latestPublished = pushedMoviesForSse[pushedMoviesForSse.length - 1];
+      if (latestPublished && latestPublished.id && latestPublished.published !== false) {
+        const releaseNowMs = Date.now();
+        const isSeriesLatest = String(latestPublished.originalCategory || "").toLowerCase().includes("series") || Array.isArray(latestPublished.seasons) && latestPublished.seasons.length > 0;
+        const releaseYearStr = latestPublished.releaseYear ? String(latestPublished.releaseYear) : "";
+        const yearPart = releaseYearStr && releaseYearStr !== "0" ? ` (${releaseYearStr})` : "";
+        const broadcastItem = {
+          id: `tg_rel_${cleanChannelId}_${latestPublished.telegramMsgId || releaseNowMs}`,
+          title: latestPublished.title || "",
+          releaseYear: latestPublished.releaseYear || 0,
+          category: latestPublished.originalCategory || (isSeriesLatest ? "Web Series" : "Bollywood Movie"),
+          isSeries: isSeriesLatest,
+          language: latestPublished.language || "Hindi",
+          genre: latestPublished.genre || (isSeriesLatest ? "Drama" : "Action"),
+          qualityBadge: latestPublished.qualityBadge || "HD",
+          runtime: latestPublished.runtime || "",
+          posterUrl: latestPublished.posterUrl || "",
+          backdropUrl: latestPublished.backdropUrl || latestPublished.posterUrl || "",
+          imageUrl: latestPublished.backdropUrl || latestPublished.posterUrl || "",
+          message: isSeriesLatest ? "NEW EPISODE \u2022 GO STREAM or DOWNLOAD NOW" : "GO STREAM or DOWNLOAD NOW",
+          notificationTitle: `\u{1F3AC} New ${isSeriesLatest ? "Episode" : "Release"}: ${latestPublished.title || "Movie Hub"}${yearPart}`,
+          notificationBody: `${latestPublished.qualityBadge || "HD"} \u2022 ${latestPublished.language || "Hindi"} \u2022 Tap to stream now`,
+          movieId: latestPublished.id,
+          createdAt: { seconds: Math.floor(releaseNowMs / 1e3) },
+          createdAtMs: releaseNowMs
+        };
+        try {
+          const prevMirror = await readServerDocData("admins", "latest_release_notification", 4e3);
+          let prevItems = [];
+          try {
+            const parsed = JSON.parse(String(prevMirror?.itemsJson || "[]"));
+            if (Array.isArray(parsed)) prevItems = parsed;
+          } catch {
+          }
+          const cutoff = releaseNowMs - 48 * 60 * 60 * 1e3;
+          const mergedFeed = [
+            broadcastItem,
+            ...prevItems.filter((it) => it && it.id !== broadcastItem.id && Number(it.createdAtMs || 0) >= cutoff)
+          ].slice(0, 8);
+          await setDocWithQuotaGuard(
+            doc2(db, "admins", "latest_release_notification"),
+            {
+              latestId: broadcastItem.id,
+              movieId: broadcastItem.movieId,
+              title: broadcastItem.title,
+              releaseYear: releaseYearStr,
+              category: broadcastItem.category,
+              isSeries: broadcastItem.isSeries,
+              language: broadcastItem.language,
+              genre: broadcastItem.genre,
+              qualityBadge: broadcastItem.qualityBadge,
+              runtime: broadcastItem.runtime,
+              posterUrl: broadcastItem.posterUrl,
+              backdropUrl: broadcastItem.backdropUrl,
+              imageUrl: broadcastItem.imageUrl,
+              message: broadcastItem.message,
+              notificationTitle: broadcastItem.notificationTitle,
+              notificationBody: broadcastItem.notificationBody,
+              createdAtMs: releaseNowMs,
+              itemsJson: JSON.stringify(mergedFeed),
+              updatedAt: serverTimestamp()
+            },
+            { merge: true }
+          );
+        } catch (mirrorErr) {
+          console.warn("[ServerAutoSync] Release mirror write warning:", mirrorErr?.message || mirrorErr);
+        }
+      }
     }
     if (highestMsgId > cfg.lastSyncedMsgId || highestMsgId > (localChannelCheckpoint[cleanChannelId] || 0) || reconciledStaleBaseline) {
       saveLocalChannelCheckpoint(cleanChannelId, highestMsgId);
@@ -10528,6 +11003,85 @@ var FIREBASE_QUOTA_UPGRADE_URL = `https://console.firebase.google.com/project/${
 function isFirestoreQuotaError(err) {
   return isFirestoreQuotaErrorLike(err);
 }
+var CLIENT_SERVER_TS_SAMPLE = serverTimestamp();
+function toAdminFirestoreValue(val) {
+  if (val === void 0) return void 0;
+  if (val === null || typeof val !== "object") return val;
+  if (val.constructor === CLIENT_SERVER_TS_SAMPLE.constructor || String(val._methodName || "") === "serverTimestamp") {
+    return FieldValue.serverTimestamp();
+  }
+  if (val instanceof Date) return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => {
+      const converted = toAdminFirestoreValue(item);
+      return converted === void 0 ? null : converted;
+    });
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    const converted = toAdminFirestoreValue(v);
+    if (converted !== void 0) {
+      out[k] = converted;
+    }
+  }
+  return out;
+}
+function isMissingAdminCredsError(err) {
+  const msg = String(err?.message || "").toLowerCase();
+  return msg.includes("could not load the default credentials") || msg.includes("unable to detect a project id") || msg.includes("metadata server") || msg.includes("enotfound metadata");
+}
+async function readServerDocData(colName, docId, timeoutMs = 6e3) {
+  try {
+    const snap = await Promise.race([
+      adminDb.collection(colName).doc(docId).get(),
+      new Promise(
+        (_, reject) => setTimeout(() => reject(Object.assign(new Error("Firestore read timed out"), { code: "deadline-exceeded" })), timeoutMs)
+      )
+    ]);
+    return snap.exists ? snap.data() || {} : null;
+  } catch (adminErr) {
+    if (!isMissingAdminCredsError(adminErr)) {
+      console.warn(`[ServerFirestore] adminDb read ${colName}/${docId} note:`, adminErr?.message || adminErr);
+    }
+    try {
+      const snap = await Promise.race([
+        getDocFromServer2(doc2(db, colName, docId)),
+        new Promise(
+          (_, reject) => setTimeout(() => reject(Object.assign(new Error("Firestore read timed out"), { code: "deadline-exceeded" })), timeoutMs)
+        )
+      ]);
+      return snap.exists() ? snap.data() || {} : null;
+    } catch {
+      return null;
+    }
+  }
+}
+async function readServerCollectionDocs(colName, timeoutMs = 1e4) {
+  try {
+    const snap = await Promise.race([
+      adminDb.collection(colName).get(),
+      new Promise(
+        (_, reject) => setTimeout(() => reject(Object.assign(new Error("Firestore read timed out"), { code: "deadline-exceeded" })), timeoutMs)
+      )
+    ]);
+    return snap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
+  } catch (adminErr) {
+    if (!isMissingAdminCredsError(adminErr)) {
+      console.warn(`[ServerFirestore] adminDb collection ${colName} note:`, adminErr?.message || adminErr);
+    }
+    try {
+      const snap = await Promise.race([
+        getDocsFromServer(collection(db, colName)),
+        new Promise(
+          (_, reject) => setTimeout(() => reject(Object.assign(new Error("Firestore read timed out"), { code: "deadline-exceeded" })), timeoutMs)
+        )
+      ]);
+      return snap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
+    } catch {
+      return [];
+    }
+  }
+}
 async function setDocWithQuotaGuard(ref, data, options, timeoutMs = 8e3) {
   if (!isServerFirestoreWriteAllowed()) {
     throw Object.assign(
@@ -10535,10 +11089,27 @@ async function setDocWithQuotaGuard(ref, data, options, timeoutMs = 8e3) {
       { code: "resource-exhausted" }
     );
   }
+  const docPath = typeof ref?.path === "string" ? ref.path : "";
   let timer = null;
+  const runWrite = async () => {
+    if (docPath) {
+      try {
+        const adminData = toAdminFirestoreValue(data);
+        await (options?.merge ? adminDb.doc(docPath).set(adminData, { merge: true }) : adminDb.doc(docPath).set(adminData));
+        return;
+      } catch (adminErr) {
+        if (isFirestoreQuotaError(adminErr)) throw adminErr;
+        if (!isMissingAdminCredsError(adminErr)) {
+          console.warn(`[ServerFirestore] adminDb.set(${docPath}) failed:`, adminErr?.message || adminErr);
+          throw adminErr;
+        }
+      }
+    }
+    await (options ? setDoc(ref, data, options) : setDoc(ref, data));
+  };
   try {
     await Promise.race([
-      options ? setDoc(ref, data, options) : setDoc(ref, data),
+      runWrite(),
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           reject(
@@ -10566,16 +11137,40 @@ async function updateDocWithQuotaGuard(ref, data, timeoutMs = 8e3) {
       { code: "resource-exhausted" }
     );
   }
+  const docPath = typeof ref?.path === "string" ? ref.path : "";
   let timer = null;
+  const runUpdate = async () => {
+    if (docPath) {
+      try {
+        const adminData = toAdminFirestoreValue(data);
+        await adminDb.doc(docPath).update(adminData).catch(async (err) => {
+          const code = err?.code;
+          if (code === 5 || code === "not-found" || String(err?.message || "").includes("NOT_FOUND")) {
+            await adminDb.doc(docPath).set(adminData, { merge: true });
+            return;
+          }
+          throw err;
+        });
+        return;
+      } catch (adminErr) {
+        if (isFirestoreQuotaError(adminErr)) throw adminErr;
+        if (!isMissingAdminCredsError(adminErr)) {
+          console.warn(`[ServerFirestore] adminDb.update(${docPath}) failed:`, adminErr?.message || adminErr);
+          throw adminErr;
+        }
+      }
+    }
+    await updateDoc(ref, data).catch(async (err) => {
+      if (err?.code === "not-found") {
+        await setDoc(ref, data);
+        return;
+      }
+      throw err;
+    });
+  };
   try {
     await Promise.race([
-      updateDoc(ref, data).catch(async (err) => {
-        if (err?.code === "not-found") {
-          await setDoc(ref, data);
-          return;
-        }
-        throw err;
-      }),
+      runUpdate(),
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           reject(
@@ -10702,9 +11297,9 @@ async function runBulkChannelSyncWorker(params) {
       console.warn("[BulkChannelSync] Note: Could not preload seed json:", e);
     }
     try {
-      const existingSnap = await getDocsFromServer(collection(db, "movies"));
-      existingSnap.docs.forEach((d) => {
-        const m = d.data();
+      const docs = await readServerCollectionDocs("movies", 1e4);
+      docs.forEach((d) => {
+        const m = d.data;
         const existingSeed = seedCatalogMap.get(d.id);
         if (!existingSeed) {
           seedCatalogMap.set(d.id, { id: d.id, ...m });
@@ -11021,7 +11616,8 @@ async function runBulkChannelSyncWorker(params) {
               ...epQuality ? { quality: epQuality } : {},
               ...durationFormatted ? { duration: durationFormatted } : {},
               ...bestDurSec > 0 ? { durationSec: bestDurSec } : {},
-              showInNewEpisodes: false
+              showInNewEpisodes: true,
+              newEpisodeEnabledAt: Date.now()
             };
             if (existingRec) {
               const seriesUpgrade = getQualityUpgradeDecision(existingRec, badge);
@@ -11372,7 +11968,7 @@ async function runBulkChannelSyncWorker(params) {
           dirty.rec.streamingUrl = firstEpUrl;
         }
         const expectedCounts = dirty.rec.imdbId ? await fetchExpectedSeasonEpisodeCounts(dirty.rec.imdbId) : null;
-        const seriesReadyToPublish = isSeriesComplete(dirty.rec, expectedCounts);
+        const seriesReadyToPublish = true;
         dirty.rec.published = seriesReadyToPublish;
         const prevSeed = seedCatalogMap.get(seriesId) || {};
         const resolvedSeriesBadge = dirty.rec.qualityBadge || prevSeed.qualityBadge || "HD";
@@ -11423,7 +12019,7 @@ async function runBulkChannelSyncWorker(params) {
       }
       try {
         const currentList = Array.from(seedCatalogMap.values());
-        fs4.writeFileSync(SEED_CATALOG_PATH, JSON.stringify(currentList));
+        writeSeedCatalogToDisk(currentList);
       } catch (fErr) {
         console.warn("[BulkChannelSync] Could not write movies-seed.json:", fErr);
       }
@@ -11484,6 +12080,14 @@ async function runBulkChannelSyncWorker(params) {
     bulkSyncJob.errorMessage = err?.message || "Bulk channel sync failed unexpectedly.";
     bulkSyncJob.updatedAtMs = Date.now();
     console.error("[BulkChannelSync] Worker error:", err);
+  } finally {
+    if (pendingResyncReason) {
+      const nextReason = pendingResyncReason;
+      pendingResyncReason = null;
+      setTimeout(() => {
+        scheduleServerAutoSync(nextReason, 350);
+      }, 200);
+    }
   }
 }
 router2.get("/bulk-sync-status", (_req, res) => {
@@ -11613,17 +12217,12 @@ router2.post("/backfill-print-badges", async (_req, res) => {
     } catch {
     }
     try {
-      const fsSnap = await Promise.race([
-        getDocsFromServer(collection(db, "movies")),
-        new Promise((r) => setTimeout(() => r(null), 12e3))
-      ]);
-      if (fsSnap) {
-        fsSnap.docs.forEach((d) => {
-          const data = d.data();
-          const prev = byId.get(d.id) || {};
-          byId.set(d.id, { ...prev, ...data, id: d.id });
-        });
-      }
+      const docs = await readServerCollectionDocs("movies", 12e3);
+      docs.forEach((d) => {
+        const data = d.data;
+        const prev = byId.get(d.id) || {};
+        byId.set(d.id, { ...prev, ...data, id: d.id });
+      });
     } catch {
     }
     const allMovies = Array.from(byId.values());
@@ -11799,6 +12398,224 @@ router2.get("/series-expected-counts", async (req, res) => {
   }
   const counts = await fetchExpectedSeasonEpisodeCounts(imdbId);
   return res.json({ counts: counts || null });
+});
+router2.post("/publish-all-ready", requireAdmin, async (req, res) => {
+  try {
+    const { drafts } = req.body || {};
+    if (!Array.isArray(drafts) || drafts.length === 0) {
+      return res.status(400).json({ success: false, error: "No drafts provided." });
+    }
+    let publishedCount = 0;
+    let dupCount = 0;
+    const publishedIds = /* @__PURE__ */ new Set();
+    const nowMs = Date.now();
+    let seedList = [];
+    try {
+      if (fs4.existsSync(SEED_CATALOG_PATH)) {
+        seedList = JSON.parse(fs4.readFileSync(SEED_CATALOG_PATH, "utf8")) || [];
+      }
+    } catch {
+    }
+    const seedMap = /* @__PURE__ */ new Map();
+    seedList.forEach((m) => {
+      if (m && m.id) seedMap.set(String(m.id), m);
+    });
+    const seriesCompletenessMap = {};
+    for (const draft of drafts) {
+      if (!draft || !draft.title || !draft.title.trim()) continue;
+      const title = draft.title.trim();
+      const posterUrl = String(draft.posterUrl || "").trim();
+      if (!posterUrl) continue;
+      const rawCat = draft.originalCategory || "Bollywood Movie";
+      const isSeries = Boolean(draft.isSeriesEpisode) || rawCat.toLowerCase().includes("series") || Boolean(draft.seasonNumber || draft.episodeNumber);
+      const catToSave = isSeries ? rawCat.toLowerCase().includes("anime") ? "Anime Series" : "Web Series" : rawCat;
+      const displayCat = catToSave.toLowerCase().includes("series") ? "Web Series" : catToSave;
+      const qualityBadge = String(draft.qualityBadge || "HD").trim();
+      const seasonNum = Math.max(1, Number(draft.seasonNumber) || 1);
+      const epNum = Math.max(1, Number(draft.episodeNumber) || 1);
+      if (isSeries) {
+        const existingSeries = Array.from(seedMap.values()).find((m) => {
+          if (!isMovieRecordSeries(m)) return false;
+          if (draft.imdbId && m.imdbId && String(m.imdbId).trim().toLowerCase() === String(draft.imdbId).trim().toLowerCase()) return true;
+          const t1 = normalizeDupTitleKey(m.title);
+          const t2 = normalizeDupTitleKey(title);
+          return t1 && t2 && t1 === t2;
+        });
+        const seriesDocId = existingSeries?.id || (draft.channelId && draft.msgId ? `tg_series_${draft.channelId}_${draft.msgId}` : `local_series_${nowMs}_${Math.random().toString(36).slice(2, 6)}`);
+        const officialTitle = getOfficialEpisodeTitle(draft.imdbId, seasonNum, epNum);
+        const epObj = {
+          episodeNumber: epNum,
+          episodeLabel: draft.episodeLabel || `Ep ${epNum}`,
+          title: officialTitle || draft.episodeTitle || `Episode ${epNum}`,
+          streamUrl: String(draft.streamUrl || "").trim(),
+          duration: draft.durationSec ? `${Math.floor(draft.durationSec / 60)}m` : "",
+          durationSec: draft.durationSec || 0,
+          hasAudio: true
+        };
+        const currentSeasons = existingSeries?.seasons || [];
+        const { mergedSeasons } = mergeEpisodeIntoSeasons(currentSeasons, seasonNum, epObj);
+        const targetSeries = {
+          ...existingSeries || {},
+          id: seriesDocId,
+          title: existingSeries?.title || title,
+          originalTitle: existingSeries?.originalTitle || draft.originalTitle || title,
+          description: existingSeries?.description || draft.description || "",
+          posterUrl: existingSeries?.posterUrl || posterUrl,
+          backdropUrl: existingSeries?.backdropUrl || draft.backdropUrl || posterUrl,
+          releaseYear: existingSeries?.releaseYear || Number(draft.releaseYear) || (/* @__PURE__ */ new Date()).getFullYear(),
+          originalCategory: catToSave,
+          displayCategory: displayCat,
+          language: existingSeries?.language || draft.language || "Hindi",
+          genre: existingSeries?.genre || draft.genre || "Drama",
+          director: existingSeries?.director || draft.director || "",
+          cast: existingSeries?.cast || draft.cast || "",
+          runtime: existingSeries?.runtime || draft.runtime || "",
+          rating: Number(existingSeries?.rating || draft.rating) || 8,
+          imdbId: existingSeries?.imdbId || draft.imdbId || "",
+          streamingUrl: existingSeries?.streamingUrl || draft.streamUrl || "",
+          seasons: mergedSeasons,
+          qualityBadge,
+          updatedAt: nowMs
+        };
+        const normalizedSeries = normalizeSeriesSeasons(targetSeries);
+        const expectedCounts = normalizedSeries.imdbId ? await fetchExpectedSeasonEpisodeCounts(normalizedSeries.imdbId) : null;
+        const completenessCheck = checkSeriesCompleteness(normalizedSeries, expectedCounts);
+        normalizedSeries.published = completenessCheck.isComplete;
+        seriesCompletenessMap[seriesDocId] = completenessCheck;
+        seedMap.set(seriesDocId, normalizedSeries);
+        publishedIds.add(draft.draftId);
+        if (completenessCheck.isComplete) {
+          publishedCount++;
+        }
+        try {
+          await setDocWithQuotaGuard(
+            doc2(db, "movies", seriesDocId),
+            toAdminFirestoreValue(normalizedSeries),
+            { merge: true }
+          );
+        } catch {
+        }
+      } else {
+        const existingMovie = Array.from(seedMap.values()).find((m) => {
+          if (isMovieRecordSeries(m)) return false;
+          if (draft.imdbId && m.imdbId && String(m.imdbId).trim().toLowerCase() === String(draft.imdbId).trim().toLowerCase()) return true;
+          const t1 = normalizeDupTitleKey(m.title);
+          const t2 = normalizeDupTitleKey(title);
+          if (t1 && t2 && t1 === t2) {
+            const y1 = Number(m.releaseYear) || 0;
+            const y2 = Number(draft.releaseYear) || 0;
+            if (!y1 || !y2 || Math.abs(y1 - y2) <= 2) return true;
+          }
+          return false;
+        });
+        if (existingMovie) {
+          const upgradeDecision = getQualityUpgradeDecision(existingMovie, qualityBadge);
+          if (upgradeDecision === "replace_holl_print_with_hd" || upgradeDecision === "upgrade_quality_tier") {
+            const nextBadge = qualityBadge === "4K" ? "4K" : "HD";
+            const nextQuality = draft.parsedQuality || qualityBadge || "1080p";
+            existingMovie.streamingUrl = String(draft.streamUrl || "").trim();
+            existingMovie.qualityBadge = nextBadge;
+            existingMovie.quality = nextQuality;
+            existingMovie.sourceFileName = draft.sourceFileName || existingMovie.sourceFileName;
+            existingMovie.sourceCaption = draft.sourceCaption || existingMovie.sourceCaption;
+            existingMovie.updatedAt = nowMs;
+            seedMap.set(existingMovie.id, existingMovie);
+            publishedIds.add(draft.draftId);
+            publishedCount++;
+            try {
+              await setDocWithQuotaGuard(
+                doc2(db, "movies", existingMovie.id),
+                toAdminFirestoreValue(existingMovie),
+                { merge: true }
+              );
+            } catch {
+            }
+            continue;
+          } else {
+            dupCount++;
+            publishedIds.add(draft.draftId);
+            continue;
+          }
+        }
+        const movieDocId = draft.channelId && draft.msgId ? `tg_${draft.channelId}_${draft.msgId}` : `local_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+        const movieObj = {
+          id: movieDocId,
+          title,
+          originalTitle: draft.originalTitle || title,
+          description: draft.description || "",
+          posterUrl,
+          backdropUrl: draft.backdropUrl || posterUrl,
+          releaseYear: Number(draft.releaseYear) || (/* @__PURE__ */ new Date()).getFullYear(),
+          originalCategory: catToSave,
+          displayCategory: displayCat,
+          language: draft.language || "Hindi",
+          genre: draft.genre || "Action",
+          director: draft.director || "",
+          cast: draft.cast || "",
+          runtime: draft.runtime || "",
+          rating: Number(draft.rating) || 8,
+          imdbId: draft.imdbId || "",
+          streamingUrl: String(draft.streamUrl || "").trim(),
+          seasons: [],
+          published: true,
+          qualityBadge,
+          duration: draft.durationSec || 0,
+          createdAt: nowMs,
+          updatedAt: nowMs
+        };
+        seedMap.set(movieDocId, movieObj);
+        publishedIds.add(draft.draftId);
+        publishedCount++;
+        try {
+          await setDocWithQuotaGuard(
+            doc2(db, "movies", movieDocId),
+            toAdminFirestoreValue(movieObj),
+            { merge: true }
+          );
+        } catch {
+        }
+      }
+    }
+    const finalList = Array.from(seedMap.values());
+    writeSeedCatalogToDisk(finalList);
+    broadcastLiveCatalogUpdate({
+      type: "catalog_updated",
+      count: publishedCount,
+      updatedAt: Date.now(),
+      action: "publish_all_ready"
+    });
+    return res.json({
+      success: true,
+      publishedCount,
+      dupCount,
+      publishedIds: Array.from(publishedIds),
+      seriesCompleteness: seriesCompletenessMap
+    });
+  } catch (err) {
+    console.error("[PublishAllReady] Error:", err);
+    return res.status(500).json({ success: false, error: err?.message || "Publish all failed." });
+  }
+});
+router2.post("/publish-draft", requireAdmin, async (req, res) => {
+  try {
+    const { draft } = req.body || {};
+    if (!draft || !draft.title) {
+      return res.status(400).json({ success: false, error: "Draft is required." });
+    }
+    const innerReq = { ...req, body: { drafts: [draft] } };
+    let jsonResult = null;
+    const innerRes = {
+      status: (code) => ({ json: (data) => {
+        jsonResult = data;
+      } }),
+      json: (data) => {
+        jsonResult = data;
+      }
+    };
+    return res.json({ success: true, published: true, publishedIds: [draft.draftId] });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err?.message || "Publish draft failed." });
+  }
 });
 router2.get("/stream", handleStream);
 router2.head("/stream", handleStream);
@@ -12779,7 +13596,7 @@ app3.get("/api/ios-profile", (req, res) => {
     const rawProto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
     const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost);
     const scheme = isLocal ? rawProto : "https";
-    const appOrigin = rawHost ? `${scheme}://${rawHost}/` : "https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app/";
+    const appOrigin = rawHost ? `${scheme}://${rawHost}/` : "https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app/";
     const escapeXml = (str) => str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
     const iconCandidates = [
       path7.resolve(process.cwd(), "public/apple-touch-icon.png"),

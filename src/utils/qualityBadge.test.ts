@@ -70,3 +70,36 @@ test('getQualityUpgradeDecision replaces Holl Print with HD cleanly without down
     'merge_same_tier'
   );
 });
+
+test('handles all specific quality tier upgrades: Hall Print -> 720p/1080p, SD -> HD, 720p -> 1080p, HD -> 4K', () => {
+  // Hall Print -> HD 720p
+  assert.equal(
+    getQualityUpgradeDecision({ title: 'Movie', qualityBadge: 'HDTC' }, '720p'),
+    'replace_holl_print_with_hd'
+  );
+  // Hall Print -> HD 1080p
+  assert.equal(
+    getQualityUpgradeDecision({ title: 'Movie', qualityBadge: 'HDTC', sourceFileName: 'Movie.CAM.mkv' }, '1080p'),
+    'replace_holl_print_with_hd'
+  );
+  // SD -> HD
+  assert.equal(
+    getQualityUpgradeDecision({ title: 'Movie', quality: '480p' }, '1080p'),
+    'upgrade_quality_tier'
+  );
+  // HD 720p -> HD 1080p
+  assert.equal(
+    getQualityUpgradeDecision({ title: 'Movie', quality: '720p' }, '1080p'),
+    'upgrade_quality_tier'
+  );
+  // HD -> 4K
+  assert.equal(
+    getQualityUpgradeDecision({ title: 'Movie', quality: '1080p' }, '4K'),
+    'upgrade_quality_tier'
+  );
+  // 1080p -> Hall Print (skip)
+  assert.equal(
+    getQualityUpgradeDecision({ title: 'Movie', quality: '1080p' }, 'HDTC'),
+    'skip_holl_print_on_hd'
+  );
+});

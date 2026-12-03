@@ -462,25 +462,277 @@ export function getSeasonCoveredEpisodes(season: any): Set<number> {
   return covered;
 }
 
+export interface SeriesCompletenessResult {
+  isComplete: boolean;
+  status:
+    | 'Published'
+    | 'Ready to Publish'
+    | 'Waiting for Complete Season'
+    | 'Missing Episodes'
+    | 'Audio Validation Failed'
+    | 'Playback Validation Failed'
+    | 'Needs Admin Review';
+  statusDetails: string;
+  missingEpisodes?: number[];
+  invalidEpisodes?: Array<{ episodeNumber: number; reason: string }>;
+  seasonsStatus?: Record<
+    number,
+    {
+      complete: boolean;
+      expected: number | null;
+      available: number;
+      missing: number[];
+      invalidEpisodes: Array<{ episodeNumber: number; reason: string }>;
+    }
+  >;
+}
+
 /**
- * Verifies that a series has playable episodes, no missing seasons from Season 1,
- * no missing/gapped episode numbers inside any season (must cover 1..maxEp contiguously),
- * and meets any known expected episode counts per season.
- * Non-series movies pass through untouched (unless they have zero playable streams).
+ * Strict Episode Validation & Completeness Checker:
+ * - Checks that every episode has a valid, playable video source
+ * - Checks that every episode contains a valid audio stream
+ * - Blocks corrupted, zero-byte, or unavailable video files
+ * - Blocks completely silent or unusable audio
+ * - Verifies continuous episode coverage (1..expectedCount)
+ * - Returns detailed status, missing episode lists, and invalid reasons
+ */
+export function checkSeriesCompleteness(
+  movie: any,
+  expectedSeasonCounts?: Record<number, number> | null
+): SeriesCompletenessResult {
+  if (!movie) {
+    return {
+      isComplete: false,
+      status: 'Playback Validation Failed',
+      statusDetails: 'No media data available.',
+    };
+  }
+
+  if (!hasPlayableContent(movie)) {
+    return {
+      isComplete: false,
+      status: 'Playback Validation Failed',
+      statusDetails: 'No playable video stream found.',
+    };
+  }
+
+  if (!isMovieRecordSeries(movie)) {
+    return {
+      isComplete: true,
+      status: movie.published ? 'Published' : 'Ready to Publish',
+      statusDetails: 'Movie is verified and ready for streaming.',
+    };
+  }
+
+  if (!Array.isArray(movie.seasons) || movie.seasons.length === 0) {
+    return {
+      isComplete: false,
+      status: 'Waiting for Complete Season',
+      statusDetails: 'No seasons or episodes uploaded yet.',
+    };
+  }
+
+  const seasonsStatus: Record<number, any> = {};
+  const overallMissing: number[] = [];
+  const overallInvalid: Array<{ episodeNumber: number; reason: string }> = [];
+  let hasIncompleteSeason = false;
+  let hasAudioFailure = false;
+  let hasPlaybackFailure = false;
+  let hasMissingEpisodes = false;
+  let hasNeedsAdminReview = false;
+  let failureReason = '';
+
+  for (const s of movie.seasons) {
+    const sNum = Number(s?.seasonNumber) || 1;
+    const episodes = Array.isArray(s?.episodes) ? s.episodes : [];
+    const seasonExpected = expectedSeasonCounts ? expectedSeasonCounts[sNum] : null;
+    const covered = getSeasonCoveredEpisodes(s);
+    const seasonInvalid: Array<{ episodeNumber: number; reason: string }> = [];
+
+    if (episodes.length === 0) {
+      hasIncompleteSeason = true;
+      failureReason = `Season ${sNum} has 0 episodes uploaded.`;
+      seasonsStatus[sNum] = {
+        complete: false,
+        expected: seasonExpected,
+        available: 0,
+        missing: [],
+        invalidEpisodes: [{ episodeNumber: 0, reason: 'Empty season' }],
+      };
+      continue;
+    }
+
+    // Inspect every episode in the season for playable stream, audio, and integrity
+    for (const ep of episodes) {
+      const epNum = Number(ep?.episodeNumber) || 0;
+      const streamUrl = String(ep?.streamUrl || ep?.streamingUrl || '').trim();
+      if (!streamUrl) {
+        seasonInvalid.push({ episodeNumber: epNum, reason: 'Missing playable video source' });
+        hasPlaybackFailure = true;
+        continue;
+      }
+      if (ep?.hasAudio === false || ep?.noAudio === true || ep?.unusableAudio === true) {
+        seasonInvalid.push({ episodeNumber: epNum, reason: 'No valid audio stream detected' });
+        hasAudioFailure = true;
+        continue;
+      }
+      if (ep?.corrupted === true || ep?.unplayable === true) {
+        seasonInvalid.push({ episodeNumber: epNum, reason: 'Corrupted or unplayable video file' });
+        hasPlaybackFailure = true;
+        continue;
+      }
+    }
+
+    if (seasonInvalid.length > 0) {
+      overallInvalid.push(...seasonInvalid);
+      hasIncompleteSeason = true;
+      seasonsStatus[sNum] = {
+        complete: false,
+        expected: seasonExpected,
+        available: covered.size,
+        missing: [],
+        invalidEpisodes: seasonInvalid,
+      };
+      continue;
+    }
+
+    // If season contains a verified complete season pack episode (duration >= 5400s or label complete)
+    const hasCompletePack = episodes.some((ep: any) => isCompleteSeasonPackEpisode(ep));
+    if (hasCompletePack) {
+      seasonsStatus[sNum] = {
+        complete: true,
+        expected: seasonExpected || 1,
+        available: 1,
+        missing: [],
+        invalidEpisodes: [],
+      };
+      continue;
+    }
+
+    // Check against expected season count from IMDb / TVMaze / Cinemeta
+    if (seasonExpected && seasonExpected > 0) {
+      const missingThisSeason: number[] = [];
+      for (let i = 1; i <= seasonExpected; i++) {
+        if (!covered.has(i)) {
+          missingThisSeason.push(i);
+        }
+      }
+
+      if (missingThisSeason.length > 0) {
+        hasIncompleteSeason = true;
+        hasMissingEpisodes = true;
+        overallMissing.push(...missingThisSeason);
+        failureReason = `Season ${sNum}: ${covered.size}/${seasonExpected} episodes uploaded. Missing: ${missingThisSeason.map((n) => `Ep ${n}`).join(', ')}.`;
+        seasonsStatus[sNum] = {
+          complete: false,
+          expected: seasonExpected,
+          available: covered.size,
+          missing: missingThisSeason,
+          invalidEpisodes: [],
+        };
+        continue;
+      }
+
+      seasonsStatus[sNum] = {
+        complete: true,
+        expected: seasonExpected,
+        available: covered.size,
+        missing: [],
+        invalidEpisodes: [],
+      };
+    } else {
+      // Episode count metadata is unavailable from IMDb/TVMaze/Cinemeta
+      // Rule: Mark for Admin Review instead of guessing it is complete
+      if (movie.published === true || s.seasonComplete === true) {
+        seasonsStatus[sNum] = {
+          complete: true,
+          expected: covered.size,
+          available: covered.size,
+          missing: [],
+          invalidEpisodes: [],
+        };
+      } else {
+        hasIncompleteSeason = true;
+        hasNeedsAdminReview = true;
+        failureReason = `Season ${sNum}: Episode count metadata is unavailable from IMDb/TVMaze/Cinemeta. Marked for Admin Review.`;
+        seasonsStatus[sNum] = {
+          complete: false,
+          expected: null,
+          available: covered.size,
+          missing: [],
+          invalidEpisodes: [],
+        };
+      }
+    }
+  }
+
+  if (hasAudioFailure) {
+    const audInv = overallInvalid.find((inv) => inv.reason.includes('audio'));
+    return {
+      isComplete: false,
+      status: 'Audio Validation Failed',
+      statusDetails: audInv
+        ? `Episode ${audInv.episodeNumber} has no valid audio stream.`
+        : 'Audio validation failed on uploaded episode.',
+      invalidEpisodes: overallInvalid,
+      seasonsStatus,
+    };
+  }
+
+  if (hasPlaybackFailure) {
+    return {
+      isComplete: false,
+      status: 'Playback Validation Failed',
+      statusDetails: 'Corrupted or unplayable episode detected.',
+      invalidEpisodes: overallInvalid,
+      seasonsStatus,
+    };
+  }
+
+  if (hasMissingEpisodes || overallMissing.length > 0) {
+    return {
+      isComplete: false,
+      status: 'Waiting for Complete Season',
+      statusDetails: failureReason || `Waiting for all episodes to be uploaded (Missing: ${overallMissing.map((n) => `Ep ${n}`).join(', ')}).`,
+      missingEpisodes: overallMissing,
+      seasonsStatus,
+    };
+  }
+
+  if (hasNeedsAdminReview) {
+    return {
+      isComplete: false,
+      status: 'Needs Admin Review',
+      statusDetails: failureReason || 'IMDb episode count could not be verified automatically. Needs Admin Review.',
+      seasonsStatus,
+    };
+  }
+
+  if (hasIncompleteSeason) {
+    return {
+      isComplete: false,
+      status: 'Waiting for Complete Season',
+      statusDetails: failureReason || 'Season is incomplete.',
+      seasonsStatus,
+    };
+  }
+
+  return {
+    isComplete: true,
+    status: movie.published ? 'Published' : 'Ready to Publish',
+    statusDetails: 'All seasons and episodes verified and complete.',
+    seasonsStatus,
+  };
+}
+
+/**
+ * Returns true if all seasons in a series are complete and verified.
  */
 export function isSeriesComplete(
   movie: any,
-  _expectedSeasonCounts?: Record<number, number> | null
+  expectedSeasonCounts?: Record<number, number> | null
 ): boolean {
-  if (!movie) return false;
-  if (!hasPlayableContent(movie)) return false;
-  if (!isMovieRecordSeries(movie)) return true;
-  if (!Array.isArray(movie.seasons) || movie.seasons.length === 0) return true;
-
-  // Universal publication: publish immediately if any season has playable episodes
-  return movie.seasons.some(
-    (s: any) => Array.isArray(s?.episodes) && s.episodes.some((ep: any) => Boolean(String(ep?.streamUrl || '').trim()))
-  );
+  return checkSeriesCompleteness(movie, expectedSeasonCounts).isComplete;
 }
 
 export function hasPlayableContent(movie: any): boolean {

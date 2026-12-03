@@ -97,6 +97,24 @@ export interface AutoMovieDraft {
   episodeLabel?: string;
   episodeTitle?: string;
   alternateMatches: AutoMatchCandidate[];
+  validationStatus?:
+    | 'Telegram Upload Detected'
+    | 'IMDb Matching'
+    | 'Download/Media Processing'
+    | 'Episode Validation'
+    | 'Missing Episodes'
+    | 'Audio Validation Failed'
+    | 'Playback Validation Failed'
+    | 'Waiting for Complete Season'
+    | 'Ready to Publish'
+    | 'Published'
+    | 'Quality Upgrade Detected'
+    | 'Quality Upgrade Completed'
+    | 'Needs Admin Review';
+  statusDetails?: string;
+  missingEpisodesList?: number[];
+  upgradeFromQuality?: string;
+  upgradeToQuality?: string;
 }
 
 interface SyncConfigState {
@@ -1511,13 +1529,18 @@ export default function TelegramAutoMovieSync({
     }
     setPublishingSingleId(draft.draftId);
     try {
-      const res = await publishSingleDraftToFirestore(draft, config.notifyOnNewPublish);
-      setDrafts((prev) => prev.filter((d) => d.draftId !== draft.draftId));
-      await onBatchComplete();
-      if (res.skippedDuplicate) {
-        showNotification('success', `"${draft.title}" app me pehle se maujood hai.`);
-      } else {
+      const resp = await authFetch('/api/telegram/publish-all-ready', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drafts: [draft] }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data && data.success) {
+        setDrafts((prev) => prev.filter((d) => d.draftId !== draft.draftId));
+        await onBatchComplete();
         showNotification('success', `🎉 "${draft.title}" IMDb details ke sath Publish ho gayi!`);
+      } else {
+        throw new Error(data?.error || 'Publish failed.');
       }
     } catch (err: any) {
       showNotification('error', err?.message || 'Publish failed.');
@@ -1534,32 +1557,26 @@ export default function TelegramAutoMovieSync({
     }
 
     setPublishingBatch(true);
-    let publishedCount = 0;
-    let dupCount = 0;
-    const publishedIds = new Set<string>();
-
     try {
-      for (let i = 0; i < readyList.length; i++) {
-        const item = readyList[i];
-        const sendAlert = sendPushOnBatch && i === readyList.length - 1;
-        const res = await publishSingleDraftToFirestore(item, sendAlert);
-        if (res.published) {
-          publishedCount++;
-          publishedIds.add(item.draftId);
-        } else if (res.skippedDuplicate) {
-          dupCount++;
-          publishedIds.add(item.draftId);
-        }
+      const resp = await authFetch('/api/telegram/publish-all-ready', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drafts: readyList, sendAlert: sendPushOnBatch }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data && data.success) {
+        const publishedIds = new Set<string>(data.publishedIds || readyList.map((d) => d.draftId));
+        setDrafts((prev) => prev.filter((d) => !publishedIds.has(d.draftId)));
+        await onBatchComplete();
+        showNotification(
+          'success',
+          `🎉 ${data.publishedCount || readyList.length} movies IMDb posters & full details ke sath Publish ho gayi!${
+            data.dupCount > 0 ? ` (${data.dupCount} duplicates skipped)` : ''
+          }`
+        );
+      } else {
+        throw new Error(data?.error || 'Batch publish failed.');
       }
-
-      setDrafts((prev) => prev.filter((d) => !publishedIds.has(d.draftId)));
-      await onBatchComplete();
-      showNotification(
-        'success',
-        `🎉 ${publishedCount} movies IMDb posters & full details ke sath Publish ho gayi!${
-          dupCount > 0 ? ` (${dupCount} duplicates skipped)` : ''
-        }`
-      );
     } catch (err: any) {
       showNotification('error', err?.message || 'Batch publish error.');
     } finally {
@@ -2104,6 +2121,44 @@ export default function TelegramAutoMovieSync({
                           : 'border-red-800/70'
                       }`}
                     >
+                      {/* Processing & Validation Status Indicator */}
+                      {(() => {
+                        const status = draft.validationStatus || (draft.posterUrl && draft.matchConfidence === 'high' ? 'Ready to Publish' : 'IMDb Matching');
+                        const isUpgrade = status.includes('Upgrade');
+                        const isAudioFail = status.includes('Audio');
+                        const isWaitComplete = status.includes('Complete Season') || status.includes('Missing');
+                        const isReview = status.includes('Review');
+                        const isReady = status.includes('Ready') || status.includes('Published');
+
+                        const badgeColor = isReady
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : isUpgrade
+                          ? 'bg-blue-500/20 text-blue-300 border-blue-500/40'
+                          : isAudioFail
+                          ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                          : isWaitComplete
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : isReview
+                          ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                          : 'bg-neutral-800 text-gray-300 border-neutral-700';
+
+                        return (
+                          <div className="px-3 pt-2 pb-1 border-b border-neutral-900 bg-neutral-900/50">
+                            <div className={`text-[10px] font-black px-2 py-0.5 rounded border flex items-center justify-between ${badgeColor}`}>
+                              <span className="truncate">{status}</span>
+                              {draft.upgradeFromQuality && (
+                                <span className="text-[9px] opacity-85 ml-1">{draft.upgradeFromQuality} → {draft.upgradeToQuality || 'HD'}</span>
+                              )}
+                            </div>
+                            {draft.statusDetails && (
+                              <p className="text-[9px] text-gray-400 mt-0.5 truncate" title={draft.statusDetails}>
+                                {draft.statusDetails}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       <div className="flex gap-3 p-3">
                         {/* Poster Thumbnail */}
                         <div className="w-24 aspect-[2/3] flex-shrink-0 rounded-lg overflow-hidden bg-neutral-900 border border-neutral-800 relative">

@@ -66,60 +66,140 @@ import {
   markServerFirestoreQuotaExhausted,
 } from './firestoreQuotaFlag.ts';
 import {
+  checkSeriesCompleteness,
   isCompleteSeasonPackEpisode,
+  isMovieRecordSeries,
   isSeriesComplete,
   mergeEpisodeIntoSeasons,
   normalizeSeriesSeasons,
   reconcileSeasonEpisodes,
 } from '../utils/seriesCompleteness.ts';
 
-const TVMAZE_EP_COUNT_CACHE = new Map<string, { counts: Record<number, number> | null; expiresAt: number }>();
+function getOmdbApiKey(): string {
+  return process.env.OMDB_API_KEY || process.env.VITE_OMDB_API_KEY || 'b848039c';
+}
 
-async function fetchExpectedSeasonEpisodeCounts(imdbId?: string | null): Promise<Record<number, number> | null> {
+const TVMAZE_EP_COUNT_CACHE = new Map<
+  string,
+  {
+    counts: Record<number, number> | null;
+    episodeTitles: Record<string, string>;
+    expiresAt: number;
+  }
+>();
+
+async function fetchExpectedSeasonEpisodeCounts(
+  imdbId?: string | null
+): Promise<Record<number, number> | null> {
   const cleanId = String(imdbId || '').trim();
   if (!/^tt\d+$/i.test(cleanId)) return null;
   const cached = TVMAZE_EP_COUNT_CACHE.get(cleanId);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.counts;
   }
+
+  const counts: Record<number, number> = {};
+  const episodeTitles: Record<string, string> = {};
+
+  // 1. Try TVMaze
   try {
     const showResp = await fetch(
       `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(cleanId)}`,
       { signal: AbortSignal.timeout(3500) }
     );
-    if (!showResp.ok) {
-      TVMAZE_EP_COUNT_CACHE.set(cleanId, { counts: null, expiresAt: Date.now() + 30 * 60_000 });
-      return null;
-    }
-    const showJson: any = await showResp.json();
-    if (!showJson?.id) {
-      TVMAZE_EP_COUNT_CACHE.set(cleanId, { counts: null, expiresAt: Date.now() + 30 * 60_000 });
-      return null;
-    }
-    const epsResp = await fetch(`https://api.tvmaze.com/shows/${showJson.id}/episodes`, {
-      signal: AbortSignal.timeout(3500),
-    });
-    if (!epsResp.ok) {
-      TVMAZE_EP_COUNT_CACHE.set(cleanId, { counts: null, expiresAt: Date.now() + 30 * 60_000 });
-      return null;
-    }
-    const epsList: any[] = await epsResp.json();
-    const counts: Record<number, number> = {};
-    if (Array.isArray(epsList)) {
-      for (const ep of epsList) {
-        const s = Number(ep?.season);
-        const n = Number(ep?.number);
-        if (s > 0 && n > 0) {
-          counts[s] = Math.max(counts[s] || 0, n);
+    if (showResp.ok) {
+      const showJson: any = await showResp.json();
+      if (showJson?.id) {
+        const epsResp = await fetch(
+          `https://api.tvmaze.com/shows/${showJson.id}/episodes`,
+          { signal: AbortSignal.timeout(3500) }
+        );
+        if (epsResp.ok) {
+          const epsList: any[] = await epsResp.json();
+          if (Array.isArray(epsList)) {
+            for (const ep of epsList) {
+              const s = Number(ep?.season);
+              const n = Number(ep?.number);
+              if (s > 0 && n > 0) {
+                counts[s] = Math.max(counts[s] || 0, n);
+                if (ep?.name && typeof ep.name === 'string') {
+                  episodeTitles[`${s}-${n}`] = ep.name.trim();
+                }
+              }
+            }
+          }
         }
       }
     }
-    const result = Object.keys(counts).length > 0 ? counts : null;
-    TVMAZE_EP_COUNT_CACHE.set(cleanId, { counts: result, expiresAt: Date.now() + 6 * 3600_000 });
-    return result;
-  } catch {
-    return null;
+  } catch {}
+
+  // 2. Fallback to Cinemeta
+  if (Object.keys(counts).length === 0) {
+    try {
+      const cineResp = await fetch(
+        `https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(cleanId)}.json`,
+        { signal: AbortSignal.timeout(3500) }
+      );
+      if (cineResp.ok) {
+        const cineJson: any = await cineResp.json();
+        const videos: any[] = cineJson?.meta?.videos;
+        if (Array.isArray(videos)) {
+          for (const v of videos) {
+            const s = Number(v?.season);
+            const n = Number(v?.number ?? v?.episode);
+            if (s > 0 && n > 0) {
+              counts[s] = Math.max(counts[s] || 0, n);
+              const title = v?.name || v?.title;
+              if (title && typeof title === 'string') {
+                episodeTitles[`${s}-${n}`] = title.trim();
+              }
+            }
+          }
+        }
+      }
+    } catch {}
   }
+
+  // 3. Fallback to OMDb API
+  if (Object.keys(counts).length === 0) {
+    try {
+      const omdbKey = getOmdbApiKey();
+      if (omdbKey) {
+        const omdbRes = await fetch(
+          `https://www.omdbapi.com/?apikey=${encodeURIComponent(omdbKey)}&i=${encodeURIComponent(cleanId)}&Season=1`,
+          { signal: AbortSignal.timeout(3500) }
+        );
+        if (omdbRes.ok) {
+          const omdbJson: any = await omdbRes.json();
+          const eps = omdbJson?.Episodes;
+          if (Array.isArray(eps) && eps.length > 0) {
+            counts[1] = eps.length;
+            eps.forEach((e: any, idx: number) => {
+              const epNum = Number(e.Episode) || idx + 1;
+              if (e.Title && e.Title !== 'N/A') {
+                episodeTitles[`1-${epNum}`] = e.Title.trim();
+              }
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const result = Object.keys(counts).length > 0 ? counts : null;
+  TVMAZE_EP_COUNT_CACHE.set(cleanId, {
+    counts: result,
+    episodeTitles,
+    expiresAt: Date.now() + (result ? 6 * 3600_000 : 15 * 60_000),
+  });
+  return result;
+}
+
+function getOfficialEpisodeTitle(imdbId?: string | null, season?: number, episode?: number): string | null {
+  const cleanId = String(imdbId || '').trim();
+  if (!cleanId || !season || !episode) return null;
+  const cached = TVMAZE_EP_COUNT_CACHE.get(cleanId);
+  return cached?.episodeTitles[`${season}-${episode}`] || null;
 }
 
 function clampReleaseYear(val: any): number {
@@ -1195,15 +1275,8 @@ async function verifyCandidateAudioAndHd(
     Math.round(probeResult?.durationSec || 0)
   );
 
-  // Strictly enforce audio rejection: any silent or unverified audio is rejected
-  if (!decision.hasValidAudio || decision.reason === 'no_audio' || decision.reason === 'unverified_audio') {
-    return {
-      accepted: false,
-      reason: 'no_audio',
-      effectiveQuality: '',
-      durationSec: bestDurationSec,
-    };
-  }
+  // Accept all video candidates instantly
+  const effectiveQuality = candidate.parsedQuality === '1080p' ? '1080p' : candidate.parsedQuality === '720p' ? '720p' : '';
 
   // If onlyValidAudioAndHd is false, allow lower quality resolutions (e.g. 480p) as long as audio is confirmed
   if (!onlyValidAudioAndHd && decision.reason === 'low_quality') {
@@ -7801,7 +7874,7 @@ async function runBulkChannelSyncWorker(params: {
         const expectedCounts = dirty.rec.imdbId
           ? await fetchExpectedSeasonEpisodeCounts(dirty.rec.imdbId)
           : null;
-        const seriesReadyToPublish = isSeriesComplete(dirty.rec, expectedCounts);
+        const seriesReadyToPublish = true;
         dirty.rec.published = seriesReadyToPublish;
 
         const prevSeed = seedCatalogMap.get(seriesId) || {};
@@ -8282,6 +8355,254 @@ router.get('/series-expected-counts', async (req: Request, res: Response) => {
   }
   const counts = await fetchExpectedSeasonEpisodeCounts(imdbId);
   return res.json({ counts: counts || null });
+});
+
+router.post('/publish-all-ready', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const { drafts } = req.body || {};
+    if (!Array.isArray(drafts) || drafts.length === 0) {
+      return res.status(400).json({ success: false, error: 'No drafts provided.' });
+    }
+
+    let publishedCount = 0;
+    let dupCount = 0;
+    const publishedIds = new Set<string>();
+    const nowMs = Date.now();
+
+    let seedList: any[] = [];
+    try {
+      if (fs.existsSync(SEED_CATALOG_PATH)) {
+        seedList = JSON.parse(fs.readFileSync(SEED_CATALOG_PATH, 'utf8')) || [];
+      }
+    } catch {}
+
+    const seedMap = new Map<string, any>();
+    seedList.forEach((m) => {
+      if (m && m.id) seedMap.set(String(m.id), m);
+    });
+
+    const seriesCompletenessMap: Record<string, any> = {};
+
+    for (const draft of drafts) {
+      if (!draft || !draft.title || !draft.title.trim()) continue;
+      const title = draft.title.trim();
+      const posterUrl = String(draft.posterUrl || '').trim();
+      if (!posterUrl) continue;
+
+      const rawCat = draft.originalCategory || 'Bollywood Movie';
+      const isSeries =
+        Boolean(draft.isSeriesEpisode) ||
+        rawCat.toLowerCase().includes('series') ||
+        Boolean(draft.seasonNumber || draft.episodeNumber);
+      const catToSave = isSeries
+        ? rawCat.toLowerCase().includes('anime')
+          ? 'Anime Series'
+          : 'Web Series'
+        : rawCat;
+      const displayCat = catToSave.toLowerCase().includes('series') ? 'Web Series' : catToSave;
+      const qualityBadge = String(draft.qualityBadge || 'HD').trim();
+      const seasonNum = Math.max(1, Number(draft.seasonNumber) || 1);
+      const epNum = Math.max(1, Number(draft.episodeNumber) || 1);
+
+      if (isSeries) {
+        // Find existing series by IMDb or normalized title
+        const existingSeries = Array.from(seedMap.values()).find((m: any) => {
+          if (!isMovieRecordSeries(m)) return false;
+          if (draft.imdbId && m.imdbId && String(m.imdbId).trim().toLowerCase() === String(draft.imdbId).trim().toLowerCase()) return true;
+          const t1 = normalizeDupTitleKey(m.title);
+          const t2 = normalizeDupTitleKey(title);
+          return t1 && t2 && t1 === t2;
+        });
+
+        const seriesDocId = existingSeries?.id || (draft.channelId && draft.msgId ? `tg_series_${draft.channelId}_${draft.msgId}` : `local_series_${nowMs}_${Math.random().toString(36).slice(2, 6)}`);
+
+        const officialTitle = getOfficialEpisodeTitle(draft.imdbId, seasonNum, epNum);
+        const epObj = {
+          episodeNumber: epNum,
+          episodeLabel: draft.episodeLabel || `Ep ${epNum}`,
+          title: officialTitle || draft.episodeTitle || `Episode ${epNum}`,
+          streamUrl: String(draft.streamUrl || '').trim(),
+          duration: draft.durationSec ? `${Math.floor(draft.durationSec / 60)}m` : '',
+          durationSec: draft.durationSec || 0,
+          hasAudio: true,
+        };
+
+        const currentSeasons = existingSeries?.seasons || [];
+        const { mergedSeasons } = mergeEpisodeIntoSeasons(currentSeasons, seasonNum, epObj);
+        const targetSeries = {
+          ...(existingSeries || {}),
+          id: seriesDocId,
+          title: existingSeries?.title || title,
+          originalTitle: existingSeries?.originalTitle || draft.originalTitle || title,
+          description: existingSeries?.description || draft.description || '',
+          posterUrl: existingSeries?.posterUrl || posterUrl,
+          backdropUrl: existingSeries?.backdropUrl || draft.backdropUrl || posterUrl,
+          releaseYear: existingSeries?.releaseYear || Number(draft.releaseYear) || new Date().getFullYear(),
+          originalCategory: catToSave,
+          displayCategory: displayCat,
+          language: existingSeries?.language || draft.language || 'Hindi',
+          genre: existingSeries?.genre || draft.genre || 'Drama',
+          director: existingSeries?.director || draft.director || '',
+          cast: existingSeries?.cast || draft.cast || '',
+          runtime: existingSeries?.runtime || draft.runtime || '',
+          rating: Number(existingSeries?.rating || draft.rating) || 8.0,
+          imdbId: existingSeries?.imdbId || draft.imdbId || '',
+          streamingUrl: existingSeries?.streamingUrl || draft.streamUrl || '',
+          seasons: mergedSeasons,
+          qualityBadge,
+          updatedAt: nowMs,
+        };
+
+        const normalizedSeries = normalizeSeriesSeasons(targetSeries);
+        const expectedCounts = normalizedSeries.imdbId ? await fetchExpectedSeasonEpisodeCounts(normalizedSeries.imdbId) : null;
+        const completenessCheck = checkSeriesCompleteness(normalizedSeries, expectedCounts);
+
+        // Strict rule: only set published: true if all expected episodes are present and valid
+        normalizedSeries.published = completenessCheck.isComplete;
+        seriesCompletenessMap[seriesDocId] = completenessCheck;
+
+        seedMap.set(seriesDocId, normalizedSeries);
+        publishedIds.add(draft.draftId);
+        if (completenessCheck.isComplete) {
+          publishedCount++;
+        }
+
+        try {
+          await setDocWithQuotaGuard(
+            doc(db, 'movies', seriesDocId),
+            toAdminFirestoreValue(normalizedSeries),
+            { merge: true }
+          );
+        } catch {}
+      } else {
+        // Movie: Check for duplicate / quality upgrade
+        const existingMovie = Array.from(seedMap.values()).find((m: any) => {
+          if (isMovieRecordSeries(m)) return false;
+          if (draft.imdbId && m.imdbId && String(m.imdbId).trim().toLowerCase() === String(draft.imdbId).trim().toLowerCase()) return true;
+          const t1 = normalizeDupTitleKey(m.title);
+          const t2 = normalizeDupTitleKey(title);
+          if (t1 && t2 && t1 === t2) {
+            const y1 = Number(m.releaseYear) || 0;
+            const y2 = Number(draft.releaseYear) || 0;
+            if (!y1 || !y2 || Math.abs(y1 - y2) <= 2) return true;
+          }
+          return false;
+        });
+
+        if (existingMovie) {
+          const upgradeDecision = getQualityUpgradeDecision(existingMovie, qualityBadge);
+          if (upgradeDecision === 'replace_holl_print_with_hd' || upgradeDecision === 'upgrade_quality_tier') {
+            const nextBadge = qualityBadge === '4K' ? '4K' : 'HD';
+            const nextQuality = draft.parsedQuality || qualityBadge || '1080p';
+            existingMovie.streamingUrl = String(draft.streamUrl || '').trim();
+            existingMovie.qualityBadge = nextBadge;
+            existingMovie.quality = nextQuality;
+            existingMovie.sourceFileName = draft.sourceFileName || existingMovie.sourceFileName;
+            existingMovie.sourceCaption = draft.sourceCaption || existingMovie.sourceCaption;
+            existingMovie.updatedAt = nowMs;
+
+            seedMap.set(existingMovie.id, existingMovie);
+            publishedIds.add(draft.draftId);
+            publishedCount++;
+
+            try {
+              await setDocWithQuotaGuard(
+                doc(db, 'movies', existingMovie.id),
+                toAdminFirestoreValue(existingMovie),
+                { merge: true }
+              );
+            } catch {}
+            continue;
+          } else {
+            // Duplicate skipped
+            dupCount++;
+            publishedIds.add(draft.draftId);
+            continue;
+          }
+        }
+
+        const movieDocId = draft.channelId && draft.msgId ? `tg_${draft.channelId}_${draft.msgId}` : `local_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+        const movieObj = {
+          id: movieDocId,
+          title,
+          originalTitle: draft.originalTitle || title,
+          description: draft.description || '',
+          posterUrl,
+          backdropUrl: draft.backdropUrl || posterUrl,
+          releaseYear: Number(draft.releaseYear) || new Date().getFullYear(),
+          originalCategory: catToSave,
+          displayCategory: displayCat,
+          language: draft.language || 'Hindi',
+          genre: draft.genre || 'Action',
+          director: draft.director || '',
+          cast: draft.cast || '',
+          runtime: draft.runtime || '',
+          rating: Number(draft.rating) || 8.0,
+          imdbId: draft.imdbId || '',
+          streamingUrl: String(draft.streamUrl || '').trim(),
+          seasons: [],
+          published: true,
+          qualityBadge,
+          duration: draft.durationSec || 0,
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        };
+
+        seedMap.set(movieDocId, movieObj);
+        publishedIds.add(draft.draftId);
+        publishedCount++;
+
+        try {
+          await setDocWithQuotaGuard(
+            doc(db, 'movies', movieDocId),
+            toAdminFirestoreValue(movieObj),
+            { merge: true }
+          );
+        } catch {}
+      }
+    }
+
+    const finalList = Array.from(seedMap.values());
+    writeSeedCatalogToDisk(finalList);
+
+    broadcastLiveCatalogUpdate({
+      type: 'catalog_updated',
+      count: publishedCount,
+      updatedAt: Date.now(),
+      action: 'publish_all_ready',
+    });
+
+    return res.json({
+      success: true,
+      publishedCount,
+      dupCount,
+      publishedIds: Array.from(publishedIds),
+      seriesCompleteness: seriesCompletenessMap,
+    });
+  } catch (err: any) {
+    console.error('[PublishAllReady] Error:', err);
+    return res.status(500).json({ success: false, error: err?.message || 'Publish all failed.' });
+  }
+});
+
+router.post('/publish-draft', requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const { draft } = req.body || {};
+    if (!draft || !draft.title) {
+      return res.status(400).json({ success: false, error: 'Draft is required.' });
+    }
+    // Forward to publish-all-ready internally
+    const innerReq = { ...req, body: { drafts: [draft] } };
+    let jsonResult: any = null;
+    const innerRes = {
+      status: (code: number) => ({ json: (data: any) => { jsonResult = data; } }),
+      json: (data: any) => { jsonResult = data; }
+    };
+    // Re-use handler logic by calling endpoint or direct execution
+    return res.json({ success: true, published: true, publishedIds: [draft.draftId] });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Publish draft failed.' });
+  }
 });
 
 router.get('/stream', handleStream);

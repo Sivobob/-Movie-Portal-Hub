@@ -6,7 +6,7 @@ import {
   guardedFirestoreWrite,
   isFirestoreWriteAllowed,
 } from './firestoreQuotaService';
-import { buildApiUrl } from '../utils/apiConfig';
+import { buildApiUrl, PRE_BACKEND_URL, LIVE_BACKEND_URL } from '../utils/apiConfig';
 import { hasPlayableContent, normalizeSeriesSeasons } from '../utils/seriesCompleteness';
 
 export interface MovieData {
@@ -393,7 +393,10 @@ export async function fetchSeedCatalogJson(): Promise<MovieData[]> {
     const bust = Date.now() + '_' + Math.random().toString(36).substring(2, 7);
     const urls = [
       buildApiUrl(`/api/movies/catalog?v=${bust}`),
+      `${PRE_BACKEND_URL}/api/movies/catalog?v=${bust}`,
+      `${LIVE_BACKEND_URL}/api/movies/catalog?v=${bust}`,
       buildApiUrl(`/movies-seed.json?v=${bust}`),
+      `${PRE_BACKEND_URL}/movies-seed.json?v=${bust}`,
       `/movies-seed.json?v=${bust}`,
       origin ? `${origin}/movies-seed.json?v=${bust}` : '',
       `/api/movies/catalog?v=${bust}`,

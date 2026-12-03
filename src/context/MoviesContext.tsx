@@ -430,10 +430,9 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
 
     heartbeatTimer = setInterval(() => {
       void checkCatalogMarkerFromServer();
-      if (!sseConnectedRef.current) {
-        void loadSeedCatalog(false);
-      }
-    }, FOREGROUND_HEARTBEAT_MS);
+      void loadSeedCatalog(true);
+      void syncFromServer(true);
+    }, 5000);
 
     // 6. Same-device & cross-tab instant updates
     const handleDirectMovieUpsert = (event: Event) => {
