@@ -16,6 +16,21 @@ export function stripChannelPrefixesForTitle(rawTitle?: string | null): string {
     s = s.replace(/\s*[–—-]\s*TG\s+RShowOfficial$/i, '').trim();
     if (s === prev) break;
   }
+
+  // Strip duplicate repeated title (e.g. "Tule Ana Bhalobasha Tule Ana Bhalobasha" -> "Tule Ana Bhalobasha")
+  const words = s.split(/\s+/);
+  if (words.length >= 4 && words.length % 2 === 0) {
+    const half = words.length / 2;
+    const firstHalf = words.slice(0, half).join(' ').toLowerCase();
+    const secondHalf = words.slice(half).join(' ').toLowerCase();
+    if (firstHalf === secondHalf) {
+      s = words.slice(0, half).join(' ');
+    }
+  }
+
+  s = s.replace(/^SIC\s+Headquarters\s+/i, '');
+  if (/^Hell\s+House\s+LLC$/i.test(s)) s = 'Hell House LLC: The Carmichael Manor';
+
   // Remove Wikipedia disambiguation suffixes at end
   s = s.replace(/\s*\((?:film|tv\s*series|character|miniseries|\d{4}\s+film)\)\s*$/i, '').trim();
   // Remove trailing quality/rip/language tags left from filenames
@@ -42,6 +57,14 @@ export function isJunkCatalogRecord(m: any): boolean {
   if (/\bsample\s+\d+s\b/i.test(rawTitle) || /\bsample\s+mandaadi\b/i.test(rawTitle)) return true;
   if (/^(?:ttyy|hhg|bhvv|vvvv|hbb|th)(?:\s+part\s*0?\d+)?$/i.test(rawTitle)) return true;
   if (/\bMatch\s+Highlights\b/i.test(String(m.sourceFileName || m.sourceCaption || rawTitle))) return true;
+
+  // Filter out raw camera dumps, audio track releases, and non-movie codes
+  if (/^km\s*20\d{4,8}/i.test(rawTitle) || /^km\s+\d+/i.test(rawTitle)) return true;
+  if (/^Studio\s+Dub$/i.test(rawTitle)) return true;
+  if (/^LVR$/i.test(rawTitle)) return true;
+  if (/^(?:1041|418|404)$/i.test(rawTitle)) return true;
+  if (/^(?:FMSP|MSBA|MM)$/i.test(rawTitle)) return true;
+
   return false;
 }
 

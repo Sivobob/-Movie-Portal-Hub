@@ -60,10 +60,20 @@ export default function PosterImage({
       const s = typeof u === 'string' ? u.trim() : '';
       if (!s || s === 'N/A') return;
       if (s.startsWith('/posters/')) {
-        add(s);
         const remoteUrl = buildApiUrl(s);
-        if (remoteUrl && remoteUrl !== s && /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(remoteUrl)) {
-          add(remoteUrl);
+        const cloudRunPoster = `https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app${s}`;
+        if (Capacitor.isNativePlatform()) {
+          if (remoteUrl && /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(remoteUrl)) {
+            add(remoteUrl);
+          }
+          add(cloudRunPoster);
+          add(s);
+        } else {
+          add(s);
+          if (remoteUrl && remoteUrl !== s && /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(remoteUrl)) {
+            add(remoteUrl);
+          }
+          add(cloudRunPoster);
         }
         return;
       }

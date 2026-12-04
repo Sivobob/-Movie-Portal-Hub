@@ -1,13 +1,15 @@
-export const CLOUD_RUN_BACKEND_URL = 'https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app';
-export const LIVE_BACKEND_URL = 'https://ais-dev-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app';
-export const PRE_BACKEND_URL = 'https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app';
+export const CLOUD_RUN_BACKEND_URL = 'https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app';
+export const LIVE_BACKEND_URL = 'https://ais-dev-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app';
+export const PRE_BACKEND_URL = 'https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app';
 export const LEGACY_BACKEND_URLS = [
+  'https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app',
+  'https://ais-dev-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app',
   'https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app',
   'https://ais-dev-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app',
   'https://ais-pre-v5uj5rxvcqhxjfo7x5ccyr-835315626292.asia-northeast1.run.app',
   'https://ais-pre-6ejzhiqpwvhbnrmdodefzr-997472249123.asia-east1.run.app',
 ];
-export const APP_VERSION = 'v3.5.355';
+export const APP_VERSION = 'v3.5.367';
 
 const ENV_BACKEND_URL = (
   (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_API_BASE_URL) ||
