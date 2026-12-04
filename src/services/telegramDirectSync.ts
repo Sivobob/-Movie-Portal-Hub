@@ -20,6 +20,7 @@ import {
 } from './movieStorage';
 import {
   BrowserTelegramScannedMessage,
+  discoverBrowserChannelLatestMsgId,
   fetchBrowserTelegramMessagesByIds,
   getBrowserTelegramClient,
 } from '../utils/browserTelegramStream';
@@ -47,6 +48,7 @@ import {
   mergeEpisodeIntoSeasons,
   normalizeSeriesSeasons,
 } from '../utils/seriesCompleteness';
+import { isJunkCatalogRecord } from '../utils/catalogDedupe';
 import {
   MetadataDetailData,
   fetchWikipediaFilmDetail,
@@ -54,17 +56,30 @@ import {
   searchWikipediaFilmSuggestions,
 } from '../utils/wikipediaMetadata';
 
-const DEFAULT_CHANNEL_ID = '2880915492';
-const FLOOR_START_MSG_ID = 4123;
+export const ACTIVE_TELEGRAM_CHANNEL_ID = '2880915492';
+export const DEPRECATED_TELEGRAM_CHANNEL_IDS = new Set([
+  '4451036277',
+  '4498557265',
+  '3432917101',
+  '4340768605',
+]);
+
+export function isLegacyTelegramChannelId(rawId?: string | null): boolean {
+  const clean = String(rawId || '').replace(/^-100/, '').trim();
+  return Boolean(clean && DEPRECATED_TELEGRAM_CHANNEL_IDS.has(clean));
+}
+
+const DEFAULT_CHANNEL_ID = ACTIVE_TELEGRAM_CHANNEL_ID;
+const FLOOR_START_MSG_ID = 1005900;
 const PROBE_WINDOW_SIZE = 50;
-const MAX_PAGES_PER_PASS = 4;
-const CURSOR_STORAGE_PREFIX = 'mp_direct_tg_cursor_v1_';
+const MAX_PAGES_PER_PASS = 8;
+const CURSOR_STORAGE_PREFIX = 'mp_direct_tg_cursor_v2_';
 const MIN_SCAN_GAP_MS = 1200;
 const FIRESTORE_CURSOR_CACHE_MS = 10000;
 
 let activeSyncPromise: Promise<{ addedCount: number; updatedCount: number }> | null = null;
 let lastScanStartedAt = 0;
-let queuedPushRescan: { hintMsgId?: number } | null = null;
+let queuedPushRescan: { hintMsgId?: number; canWriteFirestore?: boolean } | null = null;
 let cachedFirestoreCursor: { value: number; channelId: string; fetchedAt: number } | null = null;
 const rejectedNonMediaUrls = new Set<string>();
 
@@ -172,17 +187,27 @@ async function readRemoteCursorConfig(): Promise<{ channelId: string; cursor: nu
     if (snap && snap.exists()) {
       const data = snap.data() || {};
       const urlMatch = String(data.channelUrl || '').match(/t\.me\/c\/(\d+)/i);
-      const rawCh = String(data.channelId || urlMatch?.[1] || '').replace(/^-100/, '').trim();
-      if (/^\d+$/.test(rawCh)) {
+      const rawCh = String(data.activeChannelId || data.channelId || urlMatch?.[1] || '')
+        .replace(/^-100/, '')
+        .trim();
+      const rawUrl = String(data.channelUrl || '');
+      const hasDeprecatedLink =
+        isLegacyTelegramChannelId(rawCh) ||
+        rawUrl.includes('P5UeGT1Y') ||
+        rawUrl.includes('QSL_3k54YfBjMjE1') ||
+        rawUrl.includes('s2Qki5-sfnVjZTI1') ||
+        rawUrl.includes('uh9j_me2MdY5YjRl');
+
+      if (!hasDeprecatedLink && /^\d+$/.test(rawCh)) {
         channelId = rawCh;
+        const candidates = [
+          Number(data.lastSyncedMsgId || 0),
+          Number(data.lastScannedMsgId || 0),
+          Number(data.scannedMaxMsgId || 0),
+          Number(data.lastMsgId || 0),
+        ];
+        cursor = Math.max(0, ...candidates.filter((n) => Number.isFinite(n) && n > 0));
       }
-      const candidates = [
-        Number(data.lastSyncedMsgId || 0),
-        Number(data.lastScannedMsgId || 0),
-        Number(data.scannedMaxMsgId || 0),
-        Number(data.lastMsgId || 0),
-      ];
-      cursor = Math.max(0, ...candidates.filter((n) => Number.isFinite(n) && n > 0));
     }
   } catch {}
 
@@ -190,7 +215,11 @@ async function readRemoteCursorConfig(): Promise<{ channelId: string; cursor: nu
   return { channelId, cursor };
 }
 
-async function persistRemoteCursor(channelId: string, msgId: number): Promise<void> {
+async function persistRemoteCursor(
+  channelId: string,
+  msgId: number,
+  canWriteFirestore = false
+): Promise<void> {
   if (!Number.isFinite(msgId) || msgId <= 0) return;
   saveLocalCursor(channelId, msgId);
   if (cachedFirestoreCursor && cachedFirestoreCursor.channelId === channelId) {
@@ -200,12 +229,14 @@ async function persistRemoteCursor(channelId: string, msgId: number): Promise<vo
       fetchedAt: Date.now(),
     };
   }
-  if (!isFirestoreWriteAllowed()) return;
+  if (!canWriteFirestore || !isFirestoreWriteAllowed()) return;
   await guardedFirestoreWrite(() =>
     setDoc(
       doc(db, 'app_config', 'telegram_auto_sync'),
       {
+        configVersion: 6,
         channelId,
+        activeChannelId: channelId,
         lastSyncedMsgId: msgId,
         lastScannedMsgId: msgId,
         scannedMaxMsgId: msgId,
@@ -313,6 +344,45 @@ async function fetchImdbSuggestionsClient(query: string): Promise<AutoMatchedCan
   }
 }
 
+const OMDB_API_KEYS = ['b848039c', 'trilogy'];
+
+async function fetchOmdbJsonClient(params: string, timeoutMs = 5000): Promise<any> {
+  for (const key of OMDB_API_KEYS) {
+    const data = await fetchJsonSafe(`https://www.omdbapi.com/?apikey=${key}&${params}`, timeoutMs);
+    if (data && data.Response === 'True') return data;
+    if (data && data.Error && /limit|invalid api key/i.test(String(data.Error))) continue;
+    if (data) return data;
+  }
+  return null;
+}
+
+async function searchTvMazeSuggestionsClient(query: string): Promise<AutoMatchedCandidateSummary[]> {
+  const clean = query.replace(/\(?((?:19|20)\d{2})\)?/g, '').trim();
+  if (!clean) return [];
+  const data = await fetchJsonSafe(
+    `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(clean)}`,
+    3500
+  );
+  if (!Array.isArray(data)) return [];
+  const out: AutoMatchedCandidateSummary[] = [];
+  for (const row of data.slice(0, 6)) {
+    const show = row?.show;
+    const imdbId = String(show?.externals?.imdb || '').trim();
+    const poster = upgradePosterUrl(show?.image?.original || show?.image?.medium || '', 1080);
+    if (!show?.name) continue;
+    const yearMatch = String(show?.premiered || '').match(/^((?:19|20)\d{2})/);
+    out.push({
+      imdbId: imdbId || `tvmaze-${show.id}`,
+      title: show.name,
+      year: yearMatch ? clampReleaseYear(yearMatch[1]) : 'N/A',
+      type: 'series',
+      posterUrl: poster,
+      cast: '',
+    });
+  }
+  return out;
+}
+
 async function searchMetadataClient(rawQuery: string): Promise<AutoMatchedCandidateSummary[]> {
   const q = rawQuery.trim();
   if (!q) return [];
@@ -320,18 +390,18 @@ async function searchMetadataClient(rawQuery: string): Promise<AutoMatchedCandid
   const year = yearMatch ? yearMatch[1] : null;
   const cleanTitle = (yearMatch ? q.replace(yearMatch[0], '').trim() : q) || q;
 
-  let omdbUrl = `https://www.omdbapi.com/?apikey=trilogy&s=${encodeURIComponent(cleanTitle)}`;
-  if (year) omdbUrl += `&y=${encodeURIComponent(year)}`;
+  const omdbParams = `s=${encodeURIComponent(cleanTitle)}${year ? `&y=${encodeURIComponent(year)}` : ''}`;
 
-  const [imdbRes, omdbData, wikiRes] = await Promise.all([
+  const [imdbRes, omdbData, wikiRes, tvRes] = await Promise.all([
     fetchImdbSuggestionsClient(q),
-    fetchJsonSafe(omdbUrl, 5000),
+    fetchOmdbJsonClient(omdbParams, 5000),
     searchWikipediaFilmSuggestions(q).catch(() => []),
+    searchTvMazeSuggestionsClient(q).catch(() => []),
   ]);
 
   const combined: AutoMatchedCandidateSummary[] = [];
   const seen = new Set<string>();
-  for (const item of imdbRes) {
+  for (const item of [...imdbRes, ...tvRes]) {
     if (item.imdbId && !seen.has(item.imdbId)) {
       seen.add(item.imdbId);
       combined.push(item);
@@ -370,13 +440,13 @@ async function fetchMetadataDetailClient(rawId?: string, rawTitle?: string): Pro
   }
 
   const cleanImdb = id.match(/(tt\d+)/i)?.[1]?.toLowerCase() || '';
-  const omdbUrl = cleanImdb
-    ? `https://www.omdbapi.com/?apikey=trilogy&i=${encodeURIComponent(cleanImdb)}&plot=full`
-    : `https://www.omdbapi.com/?apikey=trilogy&t=${encodeURIComponent(titleParam)}&plot=full`;
+  const omdbParams = cleanImdb
+    ? `i=${encodeURIComponent(cleanImdb)}&plot=full`
+    : `t=${encodeURIComponent(titleParam)}&plot=full`;
 
   const lookupKey = cleanImdb || titleParam;
   const [data, imdbSuggestions] = await Promise.all([
-    fetchJsonSafe(omdbUrl, 5500),
+    fetchOmdbJsonClient(omdbParams, 5500),
     lookupKey ? fetchImdbSuggestionsClient(lookupKey) : Promise.resolve([]),
   ]);
 
@@ -799,6 +869,7 @@ export async function runDirectTelegramSyncPass(options?: {
   bypassGap?: boolean;
   hintMsgId?: number;
   currentMovies?: MovieData[];
+  canWriteFirestore?: boolean;
 }): Promise<{ addedCount: number; updatedCount: number }> {
   if (typeof window === 'undefined') return { addedCount: 0, updatedCount: 0 };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -807,9 +878,10 @@ export async function runDirectTelegramSyncPass(options?: {
   if (!options?.force && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     return { addedCount: 0, updatedCount: 0 };
   }
+  const canWriteFirestore = Boolean(options?.canWriteFirestore);
   if (activeSyncPromise) {
     if (options?.hintMsgId) {
-      queuedPushRescan = { hintMsgId: options.hintMsgId };
+      queuedPushRescan = { hintMsgId: options.hintMsgId, canWriteFirestore };
     }
     return activeSyncPromise;
   }
@@ -829,10 +901,11 @@ export async function runDirectTelegramSyncPass(options?: {
 
     try {
       const { channelId, cursor: remoteCursor } = await readRemoteCursorConfig();
+      const localSnapshot = getLocalMovies();
       const baseMovies =
         options?.currentMovies && options.currentMovies.length > 0
           ? options.currentMovies
-          : getLocalMovies();
+          : localSnapshot;
       const { urls: initialUrlSet, maxMsgId: catalogMaxMsgId } = collectCatalogUrlsAndMaxMsgId(
         baseMovies,
         channelId
@@ -844,13 +917,14 @@ export async function runDirectTelegramSyncPass(options?: {
       const newMessages: BrowserTelegramScannedMessage[] = [];
       const seenMsgIds = new Set<number>();
       let highestVideoMsgId = scanCursor;
+      let checkedTipGap = false;
 
       for (let page = 0; page < MAX_PAGES_PER_PASS; page++) {
         const probeSet = new Set<number>();
         for (let i = 1; i <= PROBE_WINDOW_SIZE; i++) {
           probeSet.add(scanCursor + i);
         }
-        if (page === 0 && hintId > scanCursor && hintId <= scanCursor + 200) {
+        if (page === 0 && hintId > scanCursor && hintId <= scanCursor + 300) {
           for (let h = Math.max(scanCursor + 1, hintId - 3); h <= hintId + 5; h++) {
             probeSet.add(h);
           }
@@ -875,6 +949,14 @@ export async function runDirectTelegramSyncPass(options?: {
             scanCursor = res.highestAnyMsgId;
             continue;
           }
+          if (!checkedTipGap && (page === 0 || options?.force)) {
+            checkedTipGap = true;
+            const discoveredTip = await discoverBrowserChannelLatestMsgId(channelId, scanCursor);
+            if (discoveredTip > scanCursor) {
+              scanCursor = Math.max(scanCursor, discoveredTip - PROBE_WINDOW_SIZE);
+              continue;
+            }
+          }
           break;
         }
         if (pageMaxId <= scanCursor) {
@@ -885,7 +967,7 @@ export async function runDirectTelegramSyncPass(options?: {
 
       if (newMessages.length === 0) {
         if (highestVideoMsgId > Math.max(localCursor, remoteCursor)) {
-          await persistRemoteCursor(channelId, highestVideoMsgId);
+          await persistRemoteCursor(channelId, highestVideoMsgId, canWriteFirestore);
         }
         return { addedCount: 0, updatedCount: 0 };
       }
@@ -915,7 +997,18 @@ export async function runDirectTelegramSyncPass(options?: {
           msg.durationSec,
           msg.sizeBytes
         );
-        if (parsed.isSampleOrClip || !parsed.cleanTitle || looksGenericTelegramName(parsed.cleanTitle)) {
+        if (
+          parsed.isSampleOrClip ||
+          !parsed.cleanTitle ||
+          looksGenericTelegramName(parsed.cleanTitle) ||
+          isJunkCatalogRecord({
+            id: streamUrl,
+            title: parsed.cleanTitle,
+            sourceFileName: msg.fileName,
+            sourceCaption: msg.caption,
+            duration: msg.durationSec,
+          })
+        ) {
           rejectedNonMediaUrls.add(streamUrl.toLowerCase());
           existingUrlSet.add(streamUrl.toLowerCase());
           continue;
@@ -924,7 +1017,7 @@ export async function runDirectTelegramSyncPass(options?: {
       }
 
       if (candidates.length === 0) {
-        await persistRemoteCursor(channelId, highestVideoMsgId);
+        await persistRemoteCursor(channelId, highestVideoMsgId, canWriteFirestore);
         return { addedCount: 0, updatedCount: 0 };
       }
 
@@ -1106,7 +1199,7 @@ export async function runDirectTelegramSyncPass(options?: {
             grp.members.forEach((m) => existingUrlSet.add(m.streamUrl.toLowerCase()));
             updatedCount++;
 
-            if (isFirestoreWriteAllowed()) {
+            if (canWriteFirestore && isFirestoreWriteAllowed()) {
               await guardedFirestoreWrite(() =>
                 setDoc(
                   doc(db, 'movies', existingRec.id),
@@ -1130,8 +1223,8 @@ export async function runDirectTelegramSyncPass(options?: {
                   { merge: true }
                 )
               ).catch(() => {});
+              await touchCatalogSyncMarker(existingRec.id, 'save').catch(() => {});
             }
-            await touchCatalogSyncMarker(existingRec.id, 'save').catch(() => {});
             continue;
           }
 
@@ -1164,6 +1257,7 @@ export async function runDirectTelegramSyncPass(options?: {
             duration: bestDurSec || parseDurationToSeconds(matched.runtime) || 0,
             telegramMsgId: effectivePrimary.msg.msgId,
             telegramChannelId: channelId,
+            sourceMsgIds: grp.members.map((m) => m.msg.msgId),
             telegramDateMs: itemDateMs,
             updatedAt: nowMs,
             createdAt: itemDateMs,
@@ -1175,7 +1269,7 @@ export async function runDirectTelegramSyncPass(options?: {
           grp.members.forEach((m) => existingUrlSet.add(m.streamUrl.toLowerCase()));
           addedCount++;
 
-          if (isFirestoreWriteAllowed()) {
+          if (canWriteFirestore && isFirestoreWriteAllowed()) {
             await guardedFirestoreWrite(() =>
               setDoc(
                 doc(db, 'movies', seriesDocId),
@@ -1186,8 +1280,8 @@ export async function runDirectTelegramSyncPass(options?: {
                 { merge: true }
               )
             ).catch(() => {});
+            await touchCatalogSyncMarker(seriesDocId, 'save').catch(() => {});
           }
-          await touchCatalogSyncMarker(seriesDocId, 'save').catch(() => {});
           continue;
         }
 
@@ -1247,7 +1341,7 @@ export async function runDirectTelegramSyncPass(options?: {
             grp.members.forEach((m) => existingUrlSet.add(m.streamUrl.toLowerCase()));
             updatedCount++;
 
-            if (isFirestoreWriteAllowed()) {
+            if (canWriteFirestore && isFirestoreWriteAllowed()) {
               await guardedFirestoreWrite(() =>
                 setDoc(
                   doc(db, 'movies', existingRec.id),
@@ -1258,8 +1352,8 @@ export async function runDirectTelegramSyncPass(options?: {
                   { merge: true }
                 )
               ).catch(() => {});
+              await touchCatalogSyncMarker(existingRec.id, 'save').catch(() => {});
             }
-            await touchCatalogSyncMarker(existingRec.id, 'save').catch(() => {});
             continue;
           }
 
@@ -1297,7 +1391,7 @@ export async function runDirectTelegramSyncPass(options?: {
             broadcastDirectMovieUpsert(updatedMovie);
             updatedCount++;
 
-            if (isFirestoreWriteAllowed()) {
+            if (canWriteFirestore && isFirestoreWriteAllowed()) {
               await guardedFirestoreWrite(() =>
                 setDoc(
                   doc(db, 'movies', existingRec.id),
@@ -1316,8 +1410,8 @@ export async function runDirectTelegramSyncPass(options?: {
                   { merge: true }
                 )
               ).catch(() => {});
+              await touchCatalogSyncMarker(existingRec.id, 'save').catch(() => {});
             }
-            await touchCatalogSyncMarker(existingRec.id, 'save').catch(() => {});
           }
           grp.members.forEach((m) => existingUrlSet.add(m.streamUrl.toLowerCase()));
           continue;
@@ -1354,6 +1448,7 @@ export async function runDirectTelegramSyncPass(options?: {
           duration: bestDurSec || parseDurationToSeconds(matched.runtime) || 0,
           telegramMsgId: effectivePrimary.msg.msgId,
           telegramChannelId: channelId,
+          sourceMsgIds: grp.members.map((m) => m.msg.msgId),
           telegramDateMs: itemDateMs,
           updatedAt: nowMs,
           createdAt: itemDateMs,
@@ -1365,7 +1460,7 @@ export async function runDirectTelegramSyncPass(options?: {
         grp.members.forEach((m) => existingUrlSet.add(m.streamUrl.toLowerCase()));
         addedCount++;
 
-        if (isFirestoreWriteAllowed()) {
+        if (canWriteFirestore && isFirestoreWriteAllowed()) {
           await guardedFirestoreWrite(() =>
             setDoc(
               doc(db, 'movies', deterministicDocId),
@@ -1376,11 +1471,11 @@ export async function runDirectTelegramSyncPass(options?: {
               { merge: true }
             )
           ).catch(() => {});
+          await touchCatalogSyncMarker(deterministicDocId, 'save').catch(() => {});
         }
-        await touchCatalogSyncMarker(deterministicDocId, 'save').catch(() => {});
       }
 
-      await persistRemoteCursor(channelId, highestVideoMsgId);
+      await persistRemoteCursor(channelId, highestVideoMsgId, canWriteFirestore);
       return { addedCount, updatedCount };
     } catch (err) {
       console.warn('[TelegramDirectSync] Pass notice:', err);
@@ -1389,6 +1484,7 @@ export async function runDirectTelegramSyncPass(options?: {
       activeSyncPromise = null;
       if (queuedPushRescan) {
         const nextHint = queuedPushRescan.hintMsgId;
+        const nextWrite = queuedPushRescan.canWriteFirestore;
         queuedPushRescan = null;
         setTimeout(() => {
           void runDirectTelegramSyncPass({
@@ -1396,6 +1492,7 @@ export async function runDirectTelegramSyncPass(options?: {
             bypassGap: true,
             hintMsgId: nextHint,
             currentMovies: options?.currentMovies,
+            canWriteFirestore: nextWrite,
           });
         }, 150);
       }
@@ -1407,39 +1504,52 @@ export async function runDirectTelegramSyncPass(options?: {
 
 export function startTelegramDirectSyncLoop(
   getCurrentMovies: () => MovieData[],
-  intervalMs = 2500
+  optionsOrInterval?: number | { intervalMs?: number; isAdmin?: boolean; shouldPoll?: () => boolean }
 ): () => void {
   if (typeof window === 'undefined') return () => {};
+
+  const opts =
+    typeof optionsOrInterval === 'number'
+      ? { intervalMs: optionsOrInterval }
+      : optionsOrInterval || {};
+  const intervalMs = Math.max(2000, Number(opts.intervalMs) || 3500);
+  const canWriteFirestore = Boolean(opts.isAdmin);
+  const shouldPoll = opts.shouldPoll || (() => true);
 
   // Pre-warm MTProto WebSocket client immediately so real-time channel push events arrive in Chrome & APK
   getBrowserTelegramClient().catch(() => {});
 
   const trigger = (force = false, bypassGap = false, hintMsgId?: number) => {
+    if (!force && !shouldPoll()) return;
     void runDirectTelegramSyncPass({
       force,
       bypassGap,
       hintMsgId,
       currentMovies: getCurrentMovies(),
+      canWriteFirestore,
     });
   };
 
   // Start quickly after mount so missed uploads appear right away
-  const bootTimer = setTimeout(() => trigger(true, true), 450);
+  const bootTimer = setTimeout(() => {
+    if (shouldPoll()) trigger(true, true);
+  }, 550);
   const pollTimer = setInterval(() => trigger(false, false), intervalMs);
 
   const onChannelPush = (e: Event) => {
     const detail = (e as CustomEvent)?.detail || {};
     const msgId = Number(detail.msgId || 0);
+    if (!shouldPoll() && !canWriteFirestore) return;
     trigger(true, true, msgId > 0 ? msgId : undefined);
   };
 
   const onWake = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    trigger(true, true);
+    if (shouldPoll()) trigger(true, true);
   };
   const onOnline = () => {
     getBrowserTelegramClient().catch(() => {});
-    trigger(true, true);
+    if (shouldPoll()) trigger(true, true);
   };
 
   window.addEventListener('tg_channel_new_message', onChannelPush);
@@ -1449,7 +1559,12 @@ export function startTelegramDirectSyncLoop(
   document.addEventListener('visibilitychange', onWake);
 
   (window as any).__syncTelegramChannelNow = () =>
-    runDirectTelegramSyncPass({ force: true, bypassGap: true, currentMovies: getCurrentMovies() });
+    runDirectTelegramSyncPass({
+      force: true,
+      bypassGap: true,
+      currentMovies: getCurrentMovies(),
+      canWriteFirestore,
+    });
 
   return () => {
     clearTimeout(bootTimer);

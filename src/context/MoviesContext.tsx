@@ -28,6 +28,7 @@ import { normalizeMoviePosters } from '../utils/posterUrl';
 import { buildApiUrl, probeWorkingBackendUrl } from '../utils/apiConfig';
 import { hasPlayableContent, isMovieRecordSeries, normalizeSeriesSeasons } from '../utils/seriesCompleteness';
 import { dedupeMoviesCatalog, isJunkCatalogRecord } from '../utils/catalogDedupe';
+import { runDirectTelegramSyncPass, startTelegramDirectSyncLoop } from '../services/telegramDirectSync';
 
 interface MoviesContextValue {
   movies: MovieData[];
@@ -216,6 +217,13 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
   const syncInFlightRef = useRef<Promise<void> | null>(null);
   const resubscribeTriggerRef = useRef<() => void>(() => {});
   const sseConnectedRef = useRef<boolean>(false);
+  const moviesRef = useRef<MovieData[]>(initialLocal);
+  const seedHydratedRef = useRef<boolean>(initialLocal.length > 0);
+
+  // Keep latest catalog snapshot accessible for async background Telegram sync without re-subscribing effects
+  useEffect(() => {
+    moviesRef.current = movies;
+  }, [movies]);
 
   // Persist catalog asynchronously only when content actually changed (eliminates synchronous multi-MB JSON lag on WebView)
   useEffect(() => {
@@ -316,14 +324,21 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         sourceUrl: '',
       }));
       if (isMountedRef.current && seedRes.items.length > 0) {
+        seedHydratedRef.current = true;
         mergeMoviesIntoState(seedRes.items, seedRes.fromRemote);
       }
       await syncFromServer(true);
+      await runDirectTelegramSyncPass({
+        force: true,
+        bypassGap: true,
+        currentMovies: moviesRef.current,
+        canWriteFirestore: isAdmin,
+      }).catch(() => ({ addedCount: 0, updatedCount: 0 }));
       if (forceResubscribe) {
         resubscribeTriggerRef.current();
       }
     },
-    [mergeMoviesIntoState, syncFromServer]
+    [isAdmin, mergeMoviesIntoState, syncFromServer]
   );
 
   useEffect(() => {
@@ -363,11 +378,15 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         sourceUrl: '',
       }));
       if (active && seedRes.items.length > 0) {
+        seedHydratedRef.current = true;
         // Strictly prioritize remote server catalog over local cache; never let stale bundled seed overwrite newer data
         mergeMoviesIntoState(seedRes.items, seedRes.fromRemote);
         if (seedRes.fromRemote && isAdmin && !Capacitor.isNativePlatform()) {
           void reconcileCatalogToFirestoreIfAdmin(seedRes.items, true);
         }
+      }
+      if (active) {
+        seedHydratedRef.current = true;
       }
     };
 
@@ -391,6 +410,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     fetchMergedMoviesCatalog()
       .then((merged) => {
         if (!active) return;
+        seedHydratedRef.current = true;
         if (merged.length > 0) {
           mergeMoviesIntoState(merged, true);
         } else {
@@ -398,7 +418,9 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
           setIsLoading(false);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        seedHydratedRef.current = true;
+      });
 
     getCatalogFromIdb()
       .then((idbItems) => {
@@ -552,6 +574,12 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
               setIsLoading(false);
             } else if (pushedMovies.length > 0) {
               mergeMoviesIntoState(pushedMovies, true);
+              if (isAdmin && !Capacitor.isNativePlatform()) {
+                void reconcileCatalogToFirestoreIfAdmin(pushedMovies, true, {
+                  bypassCooldown: true,
+                  maxItems: 20,
+                });
+              }
             }
           } catch {}
           void loadSeedCatalog(true);
@@ -662,6 +690,12 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         }
         void checkCatalogMarkerFromServer();
         void syncFromServer(true);
+        void runDirectTelegramSyncPass({
+          force: true,
+          bypassGap: true,
+          currentMovies: moviesRef.current,
+          canWriteFirestore: isAdmin,
+        });
       }, 250);
     };
 
@@ -686,6 +720,12 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       }
       attachMoviesSnapshot();
       void syncFromServer(true);
+      void runDirectTelegramSyncPass({
+        force: true,
+        bypassGap: true,
+        currentMovies: moviesRef.current,
+        canWriteFirestore: isAdmin,
+      });
     };
 
     const handleMovieViewRecorded = (event: Event) => {
@@ -701,6 +741,14 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener('movie_view_recorded', handleMovieViewRecorded);
 
+    // 8. Real-time direct Telegram MTProto sync loop for APK & SSE-disconnected clients
+    const stopDirectTelegramSync = startTelegramDirectSyncLoop(() => moviesRef.current, {
+      intervalMs: 3500,
+      isAdmin,
+      shouldPoll: () =>
+        seedHydratedRef.current && (Capacitor.isNativePlatform() || !sseConnectedRef.current),
+    });
+
     window.addEventListener('focus', scheduleResumeSync);
     window.addEventListener('pageshow', scheduleResumeSync);
     window.addEventListener('movie_portal_resume_sync', scheduleResumeSync);
@@ -712,6 +760,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       active = false;
       isMountedRef.current = false;
       sseConnectedRef.current = false;
+      stopDirectTelegramSync();
       if (unsubMovies) {
         try {
           unsubMovies();

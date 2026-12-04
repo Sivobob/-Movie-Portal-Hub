@@ -1503,9 +1503,10 @@ export async function fetchBrowserTelegramMessagesByIds(
     let width = 0;
     let height = 0;
     for (const attr of doc.attributes || []) {
-      if (attr instanceof Api.DocumentAttributeFilename && attr.fileName) {
-        fileName = attr.fileName;
-      } else if (attr instanceof Api.DocumentAttributeVideo) {
+      const cls = String((attr as any)?.className || '');
+      if ((attr instanceof Api.DocumentAttributeFilename || cls === 'DocumentAttributeFilename') && (attr as any).fileName) {
+        fileName = String((attr as any).fileName);
+      } else if (attr instanceof Api.DocumentAttributeVideo || cls === 'DocumentAttributeVideo') {
         durationSec = Number((attr as any).duration || 0);
         width = Number((attr as any).w || 0);
         height = Number((attr as any).h || 0);
@@ -1541,4 +1542,81 @@ export async function fetchBrowserTelegramMessagesByIds(
   out.sort((a, b) => a.msgId - b.msgId);
   return { cleanId, messages: out, peerReachable: true, highestAnyMsgId };
 }
+
+/**
+ * Probes ahead of a known floor message ID in a single batched getMessages request
+ * (then refines if a far jump hits) so direct APK sync never stalls behind deleted-message gaps.
+ */
+export async function discoverBrowserChannelLatestMsgId(
+  channelId: string,
+  knownFloor: number,
+  allowRetry = true
+): Promise<number> {
+  const floor = Math.max(0, Math.floor(Number(knownFloor) || 0));
+  try {
+    const client = await getBrowserTelegramClient();
+    const resolved = await resolveBrowserChannelPeerCandidates(client, channelId);
+    let workingPeer: any = null;
+
+    const offsets = [10, 30, 60, 120, 250, 500, 1000, 2000, 4000, 8000];
+    const probeIds = offsets.map((off) => floor + off);
+
+    let maxHit = floor;
+    for (const peer of resolved.peers) {
+      try {
+        const res = await withTimeout(
+          client.getMessages(peer, { ids: probeIds }),
+          9000,
+          'channel tip probe'
+        );
+        if (Array.isArray(res)) {
+          workingPeer = peer;
+          for (const m of res) {
+            const id = Number(m?.id || 0);
+            if (id > maxHit) maxHit = id;
+          }
+          break;
+        }
+      } catch (err: any) {
+        if (allowRetry && isRecoverableClientError(err)) {
+          await resetBrowserTelegramClient({ clearSession: isAuthSessionFatalError(err) });
+          return discoverBrowserChannelLatestMsgId(channelId, floor, false);
+        }
+      }
+    }
+
+    if (!workingPeer || maxHit <= floor) {
+      return floor;
+    }
+
+    // Refine exact tip within [maxHit, nextBucket] if a big jump succeeded
+    const hitOffsetIdx = offsets.findIndex((off) => floor + off === maxHit);
+    const upperBound =
+      hitOffsetIdx >= 0 && hitOffsetIdx + 1 < offsets.length
+        ? floor + offsets[hitOffsetIdx + 1]
+        : maxHit + 250;
+    if (upperBound > maxHit + 1) {
+      const step = Math.max(1, Math.floor((upperBound - maxHit) / 20));
+      const refineIds: number[] = [];
+      for (let id = maxHit + step; id <= upperBound; id += step) {
+        refineIds.push(id);
+      }
+      if (refineIds.length > 0) {
+        const refRes = await withTimeout(
+          client.getMessages(workingPeer, { ids: refineIds }),
+          7000,
+          'channel tip refine'
+        ).catch(() => []);
+        for (const m of refRes || []) {
+          const id = Number(m?.id || 0);
+          if (id > maxHit) maxHit = id;
+        }
+      }
+    }
+    return maxHit;
+  } catch {
+    return floor;
+  }
+}
+
 

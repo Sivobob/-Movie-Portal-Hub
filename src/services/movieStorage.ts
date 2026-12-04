@@ -463,6 +463,13 @@ export async function fetchRemoteSeedCatalogResult(): Promise<SeedCatalogFetchRe
       addCandidate(`${base}/movies-seed.json?v=${bust}`, true, false);
     }
 
+    // Live GitHub raw seed snapshot so standalone APK updates catalog even when Cloud Run preview sleeps
+    addCandidate(
+      `https://raw.githubusercontent.com/Sivobob/-Movie-Portal-Hub/main/public/movies-seed.json?v=${bust}`,
+      true,
+      false
+    );
+
     // 3. Frozen local fallback only if all live remote backends fail
     addCandidate(`/movies-seed.json?v=${bust}`, !isLocalHostOrigin, false);
     if (origin) {
@@ -898,15 +905,17 @@ let lastReconcileAttemptMs = 0;
  */
 export async function reconcileCatalogToFirestoreIfAdmin(
   catalogMovies: MovieData[],
-  isAdmin: boolean
+  isAdmin: boolean,
+  options?: { bypassCooldown?: boolean; maxItems?: number }
 ): Promise<number> {
   if (typeof window === 'undefined' || !isAdmin || !Array.isArray(catalogMovies) || catalogMovies.length === 0) {
     return 0;
   }
   if (!isFirestoreWriteAllowed()) return 0;
   const now = Date.now();
-  if (now - lastReconcileAttemptMs < 60_000) return 0;
+  if (!options?.bypassCooldown && now - lastReconcileAttemptMs < 60_000) return 0;
   lastReconcileAttemptMs = now;
+  const maxItems = Math.max(1, Math.min(40, Number(options?.maxItems) || 20));
 
   try {
     const snap = await getDocsFromServer(collection(db, COLLECTION_NAME)).catch(() => null);
@@ -945,7 +954,37 @@ export async function reconcileCatalogToFirestoreIfAdmin(
           toSync.push(item);
         }
       }
-      if (toSync.length >= 25) break;
+      if (toSync.length >= maxItems) break;
+    }
+
+    // Also keep app_config/telegram_auto_sync pointed at active Provider DB channel 2880915492
+    let maxMsgId = 0;
+    for (const item of candidates) {
+      if (item.telegramChannelId === '2880915492' || String(item.id || '').includes('2880915492')) {
+        const n = Number(item.telegramMsgId || 0);
+        if (Number.isFinite(n) && n > maxMsgId) maxMsgId = n;
+      }
+    }
+    if (maxMsgId > 0) {
+      void guardedFirestoreWrite(() =>
+        setDoc(
+          doc(db, 'app_config', 'telegram_auto_sync'),
+          {
+            configVersion: 6,
+            channelId: '2880915492',
+            activeChannelId: '2880915492',
+            channelUrl: 'https://t.me/+ZxL_yMN6Dwk0ZTNl',
+            lastSyncedMsgId: maxMsgId,
+            lastScannedMsgId: maxMsgId,
+            scannedMaxMsgId: maxMsgId,
+            autoWatchEnabled: true,
+            autoPublishVerified: true,
+            updatedAt: Date.now(),
+            updatedAtMs: Date.now(),
+          },
+          { merge: true }
+        )
+      ).catch(() => {});
     }
 
     if (toSync.length === 0) return 0;
