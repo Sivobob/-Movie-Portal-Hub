@@ -23,8 +23,9 @@ export async function isReachableImageUrl(url?: string | null): Promise<boolean>
   const s = String(url || '').trim();
   if (!s || s === 'N/A' || !/^https?:\/\//i.test(s)) return false;
   if (posterReachableCache.has(s)) return posterReachableCache.get(s)!;
+  const isTrustedCdn = /^https?:\/\/([^/]*\.)?(media-amazon\.com|media-imdb\.com|images-amazon\.com|image\.tmdb\.org|wikimedia\.org|mzstatic\.com|tvmaze\.com)\//i.test(s);
   try {
-    let ok = false;
+    let ok = isTrustedCdn;
     const resp = await fetch(s, {
       method: 'HEAD',
       headers: {
@@ -35,6 +36,8 @@ export async function isReachableImageUrl(url?: string | null): Promise<boolean>
     if (resp && resp.ok) {
       const ct = String(resp.headers.get('content-type') || '').toLowerCase();
       ok = !ct || ct.startsWith('image/');
+    } else if (resp && (resp.status === 404 || resp.status === 410)) {
+      ok = false;
     } else if (!resp || resp.status === 405 || resp.status === 403) {
       const getResp = await fetch(s, {
         method: 'GET',
@@ -47,13 +50,15 @@ export async function isReachableImageUrl(url?: string | null): Promise<boolean>
       if (getResp && (getResp.ok || getResp.status === 206)) {
         const ct = String(getResp.headers.get('content-type') || '').toLowerCase();
         ok = !ct || ct.startsWith('image/');
+      } else if (getResp && (getResp.status === 404 || getResp.status === 410)) {
+        ok = false;
       }
     }
     if (posterReachableCache.size > 2000) posterReachableCache.clear();
     posterReachableCache.set(s, ok);
     return ok;
   } catch {
-    return false;
+    return isTrustedCdn;
   }
 }
 

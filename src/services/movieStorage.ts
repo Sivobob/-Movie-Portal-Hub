@@ -767,6 +767,16 @@ function hasRealPoster(url?: string | null): boolean {
   return Boolean(s && s !== 'N/A' && !s.startsWith('data:image/svg+xml'));
 }
 
+function isOfficialPosterUrl(url?: string | null): boolean {
+  const s = String(url || '').trim();
+  return Boolean(
+    hasRealPoster(s) &&
+      /^https?:\/\//i.test(s) &&
+      !/\/posters\//i.test(s) &&
+      !/images\.unsplash\.com\/photo-1489599849927/i.test(s)
+  );
+}
+
 function countEpisodesTotal(m?: Partial<MovieData> | null): number {
   if (!m || !Array.isArray(m.seasons)) return 0;
   return m.seasons.reduce((acc, s) => acc + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0);
@@ -794,11 +804,14 @@ export function mergeFreshMovieRecords(
   const incomingUpgradedHd =
     String(existing.qualityBadge || '').toUpperCase() === 'HDTC' &&
     String(incoming.qualityBadge || '').toUpperCase() === 'HD';
+  const incomingUpgradedOfficialPoster =
+    !isOfficialPosterUrl(existing.posterUrl) && isOfficialPosterUrl(incoming.posterUrl);
 
   const pickIncoming =
     (!existingHasTitle && incomingHasTitle) ||
     (incomingHasTitle &&
       (incomingUpgradedHd ||
+        incomingUpgradedOfficialPoster ||
         incomingEps > existingEps ||
         incomingQuals > existingQuals ||
         incomingUpdated > existingUpdated ||
@@ -818,12 +831,20 @@ export function mergeFreshMovieRecords(
     return fallback;
   };
 
-  const bestPoster = hasRealPoster(base.posterUrl)
+  const bestPoster = isOfficialPosterUrl(base.posterUrl)
+    ? base.posterUrl
+    : isOfficialPosterUrl(other.posterUrl)
+    ? other.posterUrl
+    : hasRealPoster(base.posterUrl)
     ? base.posterUrl
     : hasRealPoster(other.posterUrl)
     ? other.posterUrl
     : base.posterUrl || other.posterUrl || '';
-  const bestBackdrop = hasRealPoster(base.backdropUrl)
+  const bestBackdrop = isOfficialPosterUrl(base.backdropUrl)
+    ? base.backdropUrl
+    : isOfficialPosterUrl(other.backdropUrl)
+    ? other.backdropUrl
+    : hasRealPoster(base.backdropUrl)
     ? base.backdropUrl
     : hasRealPoster(other.backdropUrl)
     ? other.backdropUrl
