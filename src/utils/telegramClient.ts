@@ -48,9 +48,9 @@ function getSavedSessionString(): string {
 }
 
 export function getTelegramCredentials() {
-  const apiId = Number(process.env.TELEGRAM_API_ID) || 31425129;
-  const apiHash = (process.env.TELEGRAM_API_HASH || '').trim() || 'd1069176c0bd22479ffed449cb9b3d2a';
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim() || '8993099137:AAH5ppM00ckVZvMek7fv623fbeYty3qgsxM';
+  const apiId = Number(process.env.TELEGRAM_API_ID) || 0;
+  const apiHash = (process.env.TELEGRAM_API_HASH || '').trim();
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const sessionStr = getSavedSessionString();
 
   return { apiId, apiHash, botToken, sessionStr };
@@ -85,7 +85,7 @@ export async function resetTelegramClient(options?: {
     }
 
     if (preferBotFallback) {
-      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim() || '8993099137:AAH5ppM00ckVZvMek7fv623fbeYty3qgsxM';
+      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
       if (botToken) {
         bypassEnvSession = true;
       }

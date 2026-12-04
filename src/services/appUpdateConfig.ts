@@ -37,8 +37,6 @@ const FS_PROJECT_ID = String((firebaseConfig as any).projectId || 'movie-portal-
 const FS_DB_ID = String((firebaseConfig as any).firestoreDatabaseId || '(default)').trim() || '(default)';
 const FIRESTORE_APP_CONFIG_UPDATE_REST_URL =
   `https://firestore.googleapis.com/v1/projects/${FS_PROJECT_ID}/databases/${FS_DB_ID}/documents/app_config/android_update`;
-const FIRESTORE_ANDROID_UPDATE_REST_URL =
-  `https://firestore.googleapis.com/v1/projects/${FS_PROJECT_ID}/databases/${FS_DB_ID}/documents/admins/android_update`;
 const GITHUB_VERSION_JSON_URL =
   'https://raw.githubusercontent.com/Sivobob/-Movie-Portal-Hub/main/public/version.json';
 const GITHUB_RELEASES_LATEST_URL =
@@ -345,19 +343,9 @@ export async function fetchRemoteUpdateConfig(): Promise<RemoteUpdateConfig | nu
   };
 
   const firestorePromise = (async (): Promise<RemoteUpdateConfig | null> => {
-    const [publicCfg, legacyCfg] = await Promise.all([
-      readFirestoreSdkDoc(APP_UPDATE_COLLECTION),
-      readFirestoreSdkDoc(LEGACY_APP_UPDATE_COLLECTION),
-    ]);
-    return pickHigherRemoteUpdateConfig(publicCfg, legacyCfg);
-  })();
-
-  const firestoreRestPromise = (async (): Promise<RemoteUpdateConfig | null> => {
-    const [publicCfg, legacyCfg] = await Promise.all([
-      readFirestoreRestDoc(FIRESTORE_APP_CONFIG_UPDATE_REST_URL),
-      readFirestoreRestDoc(FIRESTORE_ANDROID_UPDATE_REST_URL),
-    ]);
-    return pickHigherRemoteUpdateConfig(publicCfg, legacyCfg);
+    const sdkCfg = await readFirestoreSdkDoc(APP_UPDATE_COLLECTION);
+    if (sdkCfg) return sdkCfg;
+    return readFirestoreRestDoc(FIRESTORE_APP_CONFIG_UPDATE_REST_URL);
   })();
 
   const githubVersionPromise = (async (): Promise<RemoteUpdateConfig | null> => {
@@ -401,15 +389,12 @@ export async function fetchRemoteUpdateConfig(): Promise<RemoteUpdateConfig | nu
 
   const settled = await Promise.allSettled([
     firestorePromise,
-    firestoreRestPromise,
     githubVersionPromise,
     githubReleasePromise,
     backendPromise,
   ]);
 
-  const fsSdkCfg = settled[0].status === 'fulfilled' ? settled[0].value : null;
-  const fsRestCfg = settled[1].status === 'fulfilled' ? settled[1].value : null;
-  const firestoreCfg = pickHigherRemoteUpdateConfig(fsSdkCfg, fsRestCfg);
+  const firestoreCfg = settled[0].status === 'fulfilled' ? settled[0].value : null;
 
   if (
     firestoreCfg &&
@@ -420,7 +405,7 @@ export async function fetchRemoteUpdateConfig(): Promise<RemoteUpdateConfig | nu
   }
 
   let best: RemoteUpdateConfig | null = firestoreCfg;
-  for (let i = 2; i < settled.length; i++) {
+  for (let i = 1; i < settled.length; i++) {
     const res = settled[i];
     if (res.status !== 'fulfilled' || !res.value) continue;
     best = pickHigherRemoteUpdateConfig(best, res.value);
@@ -443,17 +428,13 @@ export function subscribeRemoteUpdateConfig(
   onError?: (err: any) => void
 ): () => void {
   const publicRef = doc(db, APP_UPDATE_COLLECTION, APP_UPDATE_DOC_ID);
-  const legacyRef = doc(db, LEGACY_APP_UPDATE_COLLECTION, APP_UPDATE_DOC_ID);
   let publicCfg: RemoteUpdateConfig | null = null;
-  let legacyCfg: RemoteUpdateConfig | null = null;
 
   const emitBest = () => {
-    const firestoreBest = pickHigherRemoteUpdateConfig(publicCfg, legacyCfg);
-    const best = pickHigherRemoteUpdateConfig(firestoreBest, DEFAULT_REMOTE_UPDATE_CONFIG);
+    const best = pickHigherRemoteUpdateConfig(publicCfg, DEFAULT_REMOTE_UPDATE_CONFIG);
     if (best) onConfig(best);
   };
 
-  // Emit default v3.5.351 baseline immediately so UI never stalls on outdated v348 Firestore cache
   emitBest();
 
   const unsubPublic = onSnapshot(
@@ -470,23 +451,8 @@ export function subscribeRemoteUpdateConfig(
     }
   );
 
-  const unsubLegacy = onSnapshot(
-    legacyRef,
-    { includeMetadataChanges: false },
-    (snap) => {
-      if (snap.exists()) {
-        legacyCfg = normalizeRemoteUpdateConfig(snap.data());
-        emitBest();
-      }
-    },
-    () => {
-      // Non-admin clients cannot read /admins/android_update; rely silently on public /app_config/android_update
-    }
-  );
-
   return () => {
     unsubPublic();
-    unsubLegacy();
   };
 }
 

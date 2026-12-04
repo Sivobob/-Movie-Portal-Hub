@@ -124,6 +124,18 @@ export default defineConfig(() => {
         'node-localstorage': path.resolve(rootDir, 'src/utils/shims/nodeStubs.ts'),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'react-vendor': ['react', 'react-dom', 'react-router-dom'],
+            'firebase-vendor': ['firebase/app', 'firebase/auth', 'firebase/firestore', 'firebase/storage'],
+            'hls-vendor': ['hls.js'],
+            'ui-vendor': ['lucide-react', 'motion'],
+          },
+        },
+      },
+    },
     server: {
       host: '0.0.0.0',
       port: 3000,

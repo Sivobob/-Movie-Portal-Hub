@@ -3,7 +3,6 @@ import { Capacitor } from '@capacitor/core';
 import {
   collection,
   doc,
-  getDocFromServer,
   getDocsFromServer,
   onSnapshot,
 } from 'firebase/firestore';
@@ -15,7 +14,6 @@ import {
   getLocalMovies,
   getCatalogFromIdb,
   fetchRemoteSeedCatalogResult,
-  fetchMergedMoviesCatalog,
   getTimestampMs,
   isBeforeCatalogWipe,
   purgePreWipeFirestoreMoviesIfAdmin,
@@ -42,7 +40,7 @@ const MoviesContext = createContext<MoviesContextValue>({
   refreshMovies: async () => {},
 });
 
-const MIN_SERVER_SYNC_GAP_MS = 1500;
+const MIN_SERVER_SYNC_GAP_MS = 30_000;
 
 function hasRealPosterUrl(url?: string | null): boolean {
   const s = String(url || '').trim();
@@ -406,26 +404,15 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       void purgePreWipeFirestoreMoviesIfAdmin(true);
     }
 
-    // Hydrate from remote catalog + Firestore + IDB on initial boot
-    fetchMergedMoviesCatalog()
-      .then((merged) => {
-        if (!active) return;
-        seedHydratedRef.current = true;
-        if (merged.length > 0) {
-          mergeMoviesIntoState(merged, true);
-        } else {
-          setMovies([]);
-          setIsLoading(false);
-        }
-      })
-      .catch(() => {
-        seedHydratedRef.current = true;
-      });
-
+    // Hydrate from IndexedDB immediately, then load remote catalog/seed and rely on single onSnapshot listener
     getCatalogFromIdb()
       .then((idbItems) => {
-        if (active && idbItems.length > 0) {
+        if (!active) return;
+        if (idbItems.length > 0) {
+          seedHydratedRef.current = true;
           mergeMoviesIntoState(idbItems, false);
+        } else if (moviesRef.current.length === 0) {
+          setIsLoading(false);
         }
       })
       .catch(() => {});
@@ -497,10 +484,8 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
 
     resubscribeTriggerRef.current = attachMoviesSnapshot;
 
-    // 1. Primary real-time Firestore listener on movies collection
+    // 1. Primary real-time Firestore listener on movies collection (single boot read + live updates)
     attachMoviesSnapshot();
-    // 2. Immediate fresh server fetch on boot
-    void syncFromServer(true);
 
     // 3. Secondary real-time listener on lightweight 1-doc sync marker (app_config/catalog_sync)
     unsubSyncMarker = onSnapshot(
@@ -603,33 +588,14 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     };
     connectLiveCatalogSse();
 
-    // 5. Lightweight foreground heartbeat (keeps APK synced with Telegram server & Firestore even if SSE drops on mobile data)
-    const checkCatalogMarkerFromServer = async () => {
-      if (!isMountedRef.current) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      try {
-        const markerSnap = await getDocFromServer(doc(db, 'app_config', 'catalog_sync'));
-        if (markerSnap.exists()) {
-          const updatedAt = Number(markerSnap.data()?.updatedAt || 0);
-          if (updatedAt > lastSeenCatalogMarkerRef.current) {
-            lastSeenCatalogMarkerRef.current = updatedAt;
-            await syncFromServer(true);
-            void loadSeedCatalog(true);
-          }
-        }
-      } catch {
-        // Fallback silently if offline
-      }
-    };
-
+    // 5. Lightweight foreground SSE reconnect check (no 10s Firestore getDocFromServer polling since onSnapshot handles catalog_sync)
     heartbeatTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void checkCatalogMarkerFromServer();
-      void loadSeedCatalog(false);
       if (!sseConnectedRef.current) {
         connectLiveCatalogSse();
+        void loadSeedCatalog(false);
       }
-    }, 10000);
+    }, 60_000);
 
     // 6. Same-device & cross-tab instant updates
     const handleDirectMovieUpsert = (event: Event) => {
@@ -654,7 +620,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         mergeMoviesIntoState(local, false);
       }
       void loadSeedCatalog(true);
-      void syncFromServer(true);
+      void syncFromServer(false);
     };
     window.addEventListener('movies_updated', handleLocalMoviesUpdated);
 
@@ -671,32 +637,26 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
       } catch {}
     }
 
-    // 7. Debounced unified resume handler (prevents focus + visibilitychange + APK resume storm)
+    // 7. Debounced unified resume handler (throttled so focus/tab switching doesn't re-read Firestore every time)
     const scheduleResumeSync = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (resumeDebounceTimer) clearTimeout(resumeDebounceTimer);
       resumeDebounceTimer = setTimeout(() => {
         resumeDebounceTimer = null;
         if (!isMountedRef.current) return;
-        console.info('[MovieHub Sync Diag] Foreground resume sync triggered');
         if (Capacitor.isNativePlatform()) {
-          void probeWorkingBackendUrl(true).then(() => {
+          void probeWorkingBackendUrl(false).then(() => {
             if (active && !sseConnectedRef.current) connectLiveCatalogSse();
-            if (active) void loadSeedCatalog(true);
+            if (active) void loadSeedCatalog(false);
           });
         } else {
-          if (!sse) connectLiveCatalogSse();
-          void loadSeedCatalog(true);
+          if (!sseConnectedRef.current) {
+            connectLiveCatalogSse();
+            void loadSeedCatalog(false);
+          }
         }
-        void checkCatalogMarkerFromServer();
-        void syncFromServer(true);
-        void runDirectTelegramSyncPass({
-          force: true,
-          bypassGap: true,
-          currentMovies: moviesRef.current,
-          canWriteFirestore: isAdmin,
-        });
-      }, 250);
+        void syncFromServer(false);
+      }, 400);
     };
 
     const handleVisibilityChange = () => {
@@ -719,13 +679,7 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
         void loadSeedCatalog(true);
       }
       attachMoviesSnapshot();
-      void syncFromServer(true);
-      void runDirectTelegramSyncPass({
-        force: true,
-        bypassGap: true,
-        currentMovies: moviesRef.current,
-        canWriteFirestore: isAdmin,
-      });
+      void syncFromServer(false);
     };
 
     const handleMovieViewRecorded = (event: Event) => {
@@ -741,12 +695,12 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener('movie_view_recorded', handleMovieViewRecorded);
 
-    // 8. Real-time direct Telegram MTProto sync loop for APK & SSE-disconnected clients
+    // 8. Real-time direct Telegram MTProto sync loop for APK / configured direct-stream clients
     const stopDirectTelegramSync = startTelegramDirectSyncLoop(() => moviesRef.current, {
-      intervalMs: 3500,
+      intervalMs: 15_000,
       isAdmin,
       shouldPoll: () =>
-        seedHydratedRef.current && (Capacitor.isNativePlatform() || !sseConnectedRef.current),
+        seedHydratedRef.current && Capacitor.isNativePlatform(),
     });
 
     window.addEventListener('focus', scheduleResumeSync);

@@ -34,6 +34,7 @@ import {
 } from '../services/appUpdateConfig';
 import { isNativeAndroid, isIOSDevice } from '../utils/platform';
 import { ensureWebPushSubscribed, unsubscribeWebPush } from '../services/webPushService';
+import { hasAdminAccess, unlockAdminWithPasscode } from '../utils/adminSession';
 
 type SettingsModal =
   | 'none'
@@ -60,7 +61,7 @@ const LANGUAGE_OPTIONS = [
 
 export default function SettingsPage() {
   const navigate = useNavigate();
-  const { user, handleLogout } = useAuth();
+  const { user, isAdmin, handleLogout } = useAuth();
   const uid = user?.uid || 'guest_user';
 
   const [prefs, setPrefs] = useState<AppPreferences>(() => getAppPreferences());
@@ -69,6 +70,7 @@ export default function SettingsPage() {
   const [authBusy, setAuthBusy] = useState(false);
   const [adminPassword, setAdminPassword] = useState('');
   const [adminPasswordError, setAdminPasswordError] = useState('');
+  const [verifyingAdmin, setVerifyingAdmin] = useState(false);
 
   const [notifPermGranted, setNotifPermGranted] = useState<boolean>(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -415,6 +417,10 @@ export default function SettingsPage() {
             <button
               type="button"
               onClick={() => {
+                if (hasAdminAccess(isAdmin)) {
+                  navigate('/admin');
+                  return;
+                }
                 setAdminPassword('');
                 setAdminPasswordError('');
                 setActiveModal('admin_panel');
@@ -747,18 +753,20 @@ export default function SettingsPage() {
 
             {activeModal === 'admin_panel' && (
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  if (adminPassword.trim() === '20180020511') {
-                    try {
-                      localStorage.setItem('admin_unlocked_session', '20180020511');
-                    } catch {}
+                  if (verifyingAdmin) return;
+                  setVerifyingAdmin(true);
+                  setAdminPasswordError('');
+                  const result = await unlockAdminWithPasscode(adminPassword);
+                  setVerifyingAdmin(false);
+                  if (result.ok) {
                     setAdminPassword('');
                     setAdminPasswordError('');
                     setActiveModal('none');
                     navigate('/admin');
                   } else {
-                    setAdminPasswordError('Incorrect admin password. Please try again.');
+                    setAdminPasswordError(result.error || 'Incorrect admin passcode. Please try again.');
                   }
                 }}
                 className="space-y-4"

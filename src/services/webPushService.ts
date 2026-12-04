@@ -10,6 +10,7 @@ import {
 import { db } from '../firebase';
 import { guardedFirestoreWrite, isFirestoreWriteAllowed } from './firestoreQuotaService';
 import { buildApiUrl } from '../utils/apiConfig';
+import { getAdminAuthorizationHeader } from '../utils/adminSession';
 import { isNativeAndroid } from '../utils/platform';
 
 const PUSH_SYNC_SIG_KEY = 'mp_webpush_synced_sig_v1';
@@ -300,9 +301,14 @@ export async function broadcastWebPushNotification(payload: {
   }
 
   try {
+    const authHeader = await getAdminAuthorizationHeader();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authHeader) {
+      headers['Authorization'] = authHeader;
+    }
     const resp = await fetch(buildApiUrl('/api/push/broadcast'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ payload, subscriptions }),
     });
     if (!resp.ok) {

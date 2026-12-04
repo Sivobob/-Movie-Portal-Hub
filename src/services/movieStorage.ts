@@ -293,7 +293,7 @@ export function isMovieDeleted(id?: string | null, _title?: string | null, _orig
   return getDeletedMovieIds().has(String(id));
 }
 
-export function markMovieAsDeleted(id: string, title?: string): void {
+export function markMovieAsDeleted(id: string, _title?: string): void {
   if (!id) return;
   if (typeof window !== 'undefined') {
     try {
@@ -302,15 +302,6 @@ export function markMovieAsDeleted(id: string, title?: string): void {
       localStorage.setItem(DELETED_MOVIES_KEY, JSON.stringify(Array.from(set)));
     } catch {}
   }
-
-  // Also notify server backend
-  try {
-    fetch(buildApiUrl('/api/movies/delete'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, title }),
-    }).catch(() => {});
-  } catch {}
 }
 
 function openCatalogDb(): Promise<IDBDatabase | null> {
@@ -443,16 +434,17 @@ export async function fetchRemoteSeedCatalogResult(): Promise<SeedCatalogFetchRe
       candidates.push({ url: clean, isRemote, isCatalogApi });
     };
 
-    // 1. Web browser on live origin: relative live API first
+    // 1. Configured API base URL first (e.g. Cloudflare Pages VITE_API_BASE_URL or custom server)
+    const apiCatalogUrl = buildApiUrl(`/api/movies/catalog?v=${bust}`);
+    addCandidate(apiCatalogUrl, !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(apiCatalogUrl), true);
+
+    // 2. Web browser on live origin: relative live API when hosted alongside Express
     if (!isLocalHostOrigin && origin) {
       addCandidate(`/api/movies/catalog?v=${bust}`, true, true);
       addCandidate(`${origin}/api/movies/catalog?v=${bust}`, true, true);
     }
 
-    // 2. Native Android APK or remote fallback: query resolved remote backend(s) (never 127.0.0.1!)
-    const apiCatalogUrl = buildApiUrl(`/api/movies/catalog?v=${bust}`);
-    addCandidate(apiCatalogUrl, !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(apiCatalogUrl), true);
-
+    // 3. Native Android APK or remote fallback: query resolved remote backend(s) (never 127.0.0.1!)
     for (const base of remoteBases) {
       addCandidate(`${base}/api/movies/catalog?v=${bust}`, true, true);
     }

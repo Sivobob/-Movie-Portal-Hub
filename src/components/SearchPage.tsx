@@ -41,6 +41,7 @@ export default function SearchPage() {
   const [searchParams] = useSearchParams();
   const initialQuery = searchParams.get('q') || '';
   const [searchQuery, setSearchQuery] = useState(initialQuery);
+  const [debouncedQuery, setDebouncedQuery] = useState(initialQuery);
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]);
   const [recentSearches, setRecentSearches] = useState<any[]>(getInitialRecentSearches);
   const [playingMovie, setPlayingMovie] = useState<any | null>(null);
@@ -51,8 +52,19 @@ export default function SearchPage() {
   const navigate = useNavigate();
 
   useEffect(() => {
+    if (!searchQuery.trim()) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
     setVisibleLimit(120);
-  }, [searchQuery, selectedGenres]);
+  }, [debouncedQuery, selectedGenres]);
 
   useEffect(() => {
     const onPrefs = () => setFamilyMode(getAppPreferences().familyMode);
@@ -339,13 +351,14 @@ export default function SearchPage() {
   };
 
   const results = useMemo(() => {
-    if (searchQuery.trim().length < 1 && selectedGenres.length === 0) {
+    const trimmed = debouncedQuery.trim();
+    if (trimmed.length < 1 && selectedGenres.length === 0) {
       return [];
     }
     let list = liveMovies.filter((m: any) => m.published !== false && !m.id?.startsWith('sample-'));
 
-    if (searchQuery.trim()) {
-      const lowerQuery = searchQuery.trim().toLowerCase();
+    if (trimmed) {
+      const lowerQuery = trimmed.toLowerCase();
       list = list.filter((m: any) =>
         String(m.title || '').toLowerCase().includes(lowerQuery) ||
         String(m.originalTitle || '').toLowerCase().includes(lowerQuery) ||
@@ -365,7 +378,7 @@ export default function SearchPage() {
     }
 
     return list;
-  }, [liveMovies, searchQuery, selectedGenres, familyMode]);
+  }, [liveMovies, debouncedQuery, selectedGenres, familyMode]);
 
   const isLoading = catalogLoading && liveMovies.length === 0;
 

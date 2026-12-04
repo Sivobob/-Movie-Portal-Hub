@@ -83,7 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [domainError, setDomainError] = useState(false);
   const [, setProfileRevision] = useState(0);
 
-  const checkUserAdminStatus = async (currentUser: User) => {
+  const checkUserAdminStatus = async (currentUser: User, forceRefresh = false) => {
     try {
       const emailMatch = isAuthorizedAdminEmail(currentUser.email);
       if (!emailMatch) {
@@ -96,7 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       let claimVal = false;
       try {
-        const tokenResult = await currentUser.getIdTokenResult(true);
+        const tokenResult = await currentUser.getIdTokenResult(forceRefresh);
         claimVal = !!tokenResult.claims.admin;
       } catch (claimErr: any) {
         console.warn('Could not fetch custom claims:', claimErr);
@@ -217,7 +217,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAdminStatus = async () => {
     if (auth.currentUser) {
-      await checkUserAdminStatus(auth.currentUser);
+      await checkUserAdminStatus(auth.currentUser, true);
     }
   };
 

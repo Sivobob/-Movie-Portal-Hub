@@ -82,7 +82,7 @@ import {
 } from '../utils/catalogDedupe.ts';
 
 function getOmdbApiKey(): string {
-  return process.env.OMDB_API_KEY || process.env.VITE_OMDB_API_KEY || 'b848039c';
+  return process.env.OMDB_API_KEY || process.env.VITE_OMDB_API_KEY || 'trilogy';
 }
 
 const TVMAZE_EP_COUNT_CACHE = new Map<
@@ -543,7 +543,7 @@ router.get('/channels', (_req: Request, res: Response) => {
   res.json({ status: 'ok', channels });
 });
 
-router.post('/remove-channel', (req: Request, res: Response) => {
+router.post('/remove-channel', requireAdmin, (req: AuthRequest, res: Response) => {
   const channelId = String(req.body?.channelId || '').trim();
   if (!channelId) {
     return res.status(400).json({ error: 'channelId is required' });
@@ -575,6 +575,15 @@ async function fetchBotUpdatesSafe(botToken: string, url: string): Promise<any> 
 }
 
 router.post('/webhook', async (req: Request, res: Response) => {
+  const webhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  if (webhookSecret) {
+    const providedSecret = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+    const expectedBuf = crypto.createHash('sha256').update(webhookSecret).digest();
+    const providedBuf = crypto.createHash('sha256').update(providedSecret).digest();
+    if (!providedSecret || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+      return res.status(401).json({ ok: false, error: 'Unauthorized webhook request' });
+    }
+  }
   const update = req.body;
   if (!update || typeof update !== 'object') {
     return res.status(400).json({ ok: false, error: 'Invalid webhook payload' });
@@ -666,7 +675,7 @@ router.post('/register-webhook', requireAdmin, async (req: AuthRequest, res: Res
  * POST /api/telegram/connect-channel
  * Allows Admin to connect private channel via invite link or username
  */
-router.post('/connect-channel', async (req: Request, res: Response) => {
+router.post('/connect-channel', requireAdmin, async (req: AuthRequest, res: Response) => {
   const { inviteUrl, channelUsername } = req.body || {};
   const link = (inviteUrl || channelUsername || '').trim();
 
@@ -1403,7 +1412,7 @@ async function selectBestCandidateForGroup<
  * Supports qualityFilter ('1080p' | 'best' | '720p' | '480p' | 'all') with 1080p -> 720p fallback
  * and automatic audio verification (switches to 720p with audio if 1080p has no audio).
  */
-router.post('/scan-range', async (req: Request, res: Response) => {
+router.post('/scan-range', requireAdmin, async (req: AuthRequest, res: Response) => {
   const { startUrl, endUrl, count, qualityFilter } = req.body || {};
   const qFilter = String(qualityFilter || 'all').toLowerCase();
   const startParsed = parseTelegramUrl(String(startUrl || ''));
@@ -1742,7 +1751,7 @@ router.post('/scan-range', async (req: Request, res: Response) => {
  * - Prefers requested quality (default '1080p'), falling back to '720p' (or best available) if missing
  * - Checks audio presence and switches silent 1080p -> 720p with audio
  */
-router.post('/filter-urls', async (req: Request, res: Response) => {
+router.post('/filter-urls', requireAdmin, async (req: AuthRequest, res: Response) => {
   const urls: string[] = Array.isArray(req.body?.urls) ? req.body.urls.map((u: any) => String(u || '').trim()) : [];
   const qFilter = String(req.body?.qualityFilter || '1080p').toLowerCase();
 
@@ -2008,7 +2017,7 @@ router.post('/filter-urls', async (req: Request, res: Response) => {
  * POST /api/telegram/verify
  * Validates a Telegram video URL and extracts detailed file metadata
  */
-router.post('/verify', async (req: Request, res: Response) => {
+router.post('/verify', requireAdmin, async (req: AuthRequest, res: Response) => {
   const { url } = req.body || {};
   if (!url) return res.status(400).json({ error: 'URL required' });
 
@@ -4222,7 +4231,7 @@ async function resolveChannelPeerFromLinkOrId(
  * POST /api/telegram/resolve-channel-info
  * Resolves any channel invite link, @username, or post link into real channelId, title, and latest msgId.
  */
-router.post('/resolve-channel-info', async (req: Request, res: Response) => {
+router.post('/resolve-channel-info', requireAdmin, async (req: AuthRequest, res: Response) => {
   const channelRef = String(req.body?.channelRef || req.body?.channelUrl || '').trim();
   if (!channelRef) {
     return res.status(400).json({ error: 'Channel link or @username is required.' });
@@ -4263,7 +4272,7 @@ router.post('/resolve-channel-info', async (req: Request, res: Response) => {
  * groups multi-quality uploads of the same movie, cleans noisy filenames/captions,
  * enforces optional strict Audio + 720p/1080p filtering, and resolves verified IMDb posters.
  */
-router.post('/scan-movies-channel', async (req: Request, res: Response) => {
+router.post('/scan-movies-channel', requireAdmin, async (req: AuthRequest, res: Response) => {
   const {
     mode = 'range',
     startUrl = '',
@@ -5422,7 +5431,7 @@ router.get('/pending-review-drafts', (_req: Request, res: Response) => {
   return res.json({ success: true, drafts: pendingServerDrafts });
 });
 
-router.post('/dismiss-review-draft', (req: Request, res: Response) => {
+router.post('/dismiss-review-draft', requireAdmin, (req: AuthRequest, res: Response) => {
   const draftId = String(req.body?.draftId || '').trim();
   if (draftId) {
     pendingServerDrafts = pendingServerDrafts.filter((d) => d.draftId !== draftId);
@@ -5431,7 +5440,7 @@ router.post('/dismiss-review-draft', (req: Request, res: Response) => {
   return res.json({ success: true, remaining: pendingServerDrafts.length });
 });
 
-router.post('/trigger-auto-sync', async (_req: Request, res: Response) => {
+router.post('/trigger-auto-sync', requireAdmin, async (_req: AuthRequest, res: Response) => {
   try {
     await runServerAutoSyncPass('manual_trigger');
     return res.json({
@@ -8596,7 +8605,7 @@ router.get('/bulk-sync-status', (_req: Request, res: Response) => {
   return res.json({ success: true, job: bulkSyncJob });
 });
 
-router.post('/bulk-sync-stop', (_req: Request, res: Response) => {
+router.post('/bulk-sync-stop', requireAdmin, (_req: AuthRequest, res: Response) => {
   if (bulkSyncJob.status === 'running') {
     bulkSyncStopRequested = true;
   }
@@ -8605,7 +8614,7 @@ router.post('/bulk-sync-stop', (_req: Request, res: Response) => {
   return res.json({ success: true, job: bulkSyncJob });
 });
 
-router.post('/bulk-sync-channel', async (req: Request, res: Response) => {
+router.post('/bulk-sync-channel', requireAdmin, async (req: AuthRequest, res: Response) => {
   const channelRef = String(req.body?.channelRef || req.body?.channelUrl || '').trim();
   const startMsgId = Math.max(1, Number(req.body?.startMsgId) || 1);
   const requestedEnd = Math.max(0, Number(req.body?.endMsgId) || 0);
@@ -9092,12 +9101,12 @@ async function repairMissingPostersInCatalog(): Promise<{
   }
 }
 
-router.post('/repair-missing-posters', async (_req: Request, res: Response) => {
+router.post('/repair-missing-posters', requireAdmin, async (_req: AuthRequest, res: Response) => {
   const result = await repairMissingPostersInCatalog();
   return res.json({ success: true, ...result });
 });
 
-router.post('/backfill-print-badges', async (_req: Request, res: Response) => {
+router.post('/backfill-print-badges', requireAdmin, async (_req: AuthRequest, res: Response) => {
   try {
     const client = await getTelegramClient();
     const byId = new Map<string, any>();

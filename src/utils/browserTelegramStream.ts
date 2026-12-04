@@ -11,13 +11,47 @@ import {
   LocalHeaderProbeResult,
 } from './mediaHeaderParser';
 
-const TG_API_ID = 31425129;
-const TG_API_HASH = 'd1069176c0bd22479ffed449cb9b3d2a';
-const TG_BOT_TOKEN = '8993099137:AAH5ppM00ckVZvMek7fv623fbeYty3qgsxM';
 const SESSION_STORAGE_KEY = 'tg_browser_bot_session_v2';
 const LEGACY_SESSION_STORAGE_KEY = 'tg_browser_bot_session_v1';
 const CHANNEL_HASH_STORAGE_KEY = 'tg_known_channel_hashes_v1';
 const USERNAME_ENTITY_STORAGE_KEY = 'tg_known_username_entities_v1';
+
+interface BrowserTelegramConfig {
+  apiId: number;
+  apiHash: string;
+  botToken: string;
+}
+
+function getBrowserTelegramConfig(): BrowserTelegramConfig {
+  if (typeof window !== 'undefined') {
+    try {
+      const rawBridgeCfg = (window as any).AndroidStreamBridge?.getTelegramConfig?.();
+      if (rawBridgeCfg) {
+        const parsed = typeof rawBridgeCfg === 'string' ? JSON.parse(rawBridgeCfg) : rawBridgeCfg;
+        const apiId = Number(parsed?.apiId) || 0;
+        const apiHash = String(parsed?.apiHash || '').trim();
+        const botToken = String(parsed?.botToken || '').trim();
+        if (apiId && apiHash) {
+          return { apiId, apiHash, botToken };
+        }
+      }
+    } catch {}
+    try {
+      const apiId = Number(sessionStorage.getItem('tg_api_id')) || 0;
+      const apiHash = String(sessionStorage.getItem('tg_api_hash') || '').trim();
+      const botToken = String(sessionStorage.getItem('tg_bot_token') || '').trim();
+      if (apiId && apiHash) {
+        return { apiId, apiHash, botToken };
+      }
+    } catch {}
+  }
+  return { apiId: 0, apiHash: '', botToken: '' };
+}
+
+export function hasBrowserTelegramConfig(): boolean {
+  const cfg = getBrowserTelegramConfig();
+  return Boolean(cfg.apiId && cfg.apiHash && (cfg.botToken || getSavedBrowserSession()));
+}
 
 // Known channel access hashes (same registry used by backend)
 const KNOWN_ACCESS_HASHES: Record<string, string> = {
@@ -393,10 +427,15 @@ export async function getBrowserTelegramClient(forceReconnect = false): Promise<
       await destroyTelegramClientSafely(stale);
     }
 
+    const tgConfig = getBrowserTelegramConfig();
+    if (!tgConfig.apiId || !tgConfig.apiHash) {
+      throw new Error('Browser Telegram credentials not configured');
+    }
+
     const saved = getSavedBrowserSession();
     const savedSess = buildSanitizedSavedSession(saved);
     if (savedSess) {
-      const client = new TelegramClient(savedSess, TG_API_ID, TG_API_HASH, {
+      const client = new TelegramClient(savedSess, tgConfig.apiId, tgConfig.apiHash, {
         connectionRetries: 1,
         requestRetries: 3,
         retryDelay: 800,
@@ -429,6 +468,10 @@ export async function getBrowserTelegramClient(forceReconnect = false): Promise<
       }
     }
 
+    if (!tgConfig.botToken) {
+      throw new Error('Browser Telegram bot token not configured');
+    }
+
     let lastErr: any = null;
     for (const dc of BROWSER_TELEGRAM_DCS) {
       if (myEpoch !== clientEpoch) {
@@ -436,7 +479,7 @@ export async function getBrowserTelegramClient(forceReconnect = false): Promise<
       }
       const sess = new StringSession('');
       sess.setDC(dc.id, dc.ip, dc.port);
-      const freshClient = new TelegramClient(sess, TG_API_ID, TG_API_HASH, {
+      const freshClient = new TelegramClient(sess, tgConfig.apiId, tgConfig.apiHash, {
         connectionRetries: 1,
         requestRetries: 3,
         retryDelay: 600,
@@ -449,7 +492,7 @@ export async function getBrowserTelegramClient(forceReconnect = false): Promise<
       configureBrowserClientLifecycle(freshClient);
       try {
         await withTimeout(
-          freshClient.start({ botAuthToken: TG_BOT_TOKEN }),
+          freshClient.start({ botAuthToken: tgConfig.botToken }),
           10000,
           `fresh WSS start DC${dc.id}`
         );

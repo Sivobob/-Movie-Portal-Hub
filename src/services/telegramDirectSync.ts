@@ -23,6 +23,7 @@ import {
   discoverBrowserChannelLatestMsgId,
   fetchBrowserTelegramMessagesByIds,
   getBrowserTelegramClient,
+  hasBrowserTelegramConfig,
 } from '../utils/browserTelegramStream';
 import {
   AutoMatchedCandidateSummary,
@@ -344,7 +345,10 @@ async function fetchImdbSuggestionsClient(query: string): Promise<AutoMatchedCan
   }
 }
 
-const OMDB_API_KEYS = ['b848039c', 'trilogy'];
+const OMDB_API_KEYS = [
+  String((import.meta as any)?.env?.VITE_OMDB_API_KEY || '').trim(),
+  'trilogy',
+].filter(Boolean);
 
 async function fetchOmdbJsonClient(params: string, timeoutMs = 5000): Promise<any> {
   for (const key of OMDB_API_KEYS) {
@@ -872,6 +876,7 @@ export async function runDirectTelegramSyncPass(options?: {
   canWriteFirestore?: boolean;
 }): Promise<{ addedCount: number; updatedCount: number }> {
   if (typeof window === 'undefined') return { addedCount: 0, updatedCount: 0 };
+  if (!hasBrowserTelegramConfig()) return { addedCount: 0, updatedCount: 0 };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { addedCount: 0, updatedCount: 0 };
   }
@@ -1515,6 +1520,10 @@ export function startTelegramDirectSyncLoop(
   const intervalMs = Math.max(2000, Number(opts.intervalMs) || 3500);
   const canWriteFirestore = Boolean(opts.isAdmin);
   const shouldPoll = opts.shouldPoll || (() => true);
+
+  if (!hasBrowserTelegramConfig()) {
+    return () => {};
+  }
 
   // Pre-warm MTProto WebSocket client immediately so real-time channel push events arrive in Chrome & APK
   getBrowserTelegramClient().catch(() => {});

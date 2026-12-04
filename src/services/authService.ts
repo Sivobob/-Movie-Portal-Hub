@@ -23,6 +23,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db, getFirebaseDiagnosticInfo, handleFirestoreError, OperationType } from '../firebase';
 import { isFirestoreWriteAllowed, guardedFirestoreWrite } from './firestoreQuotaService';
 import { isNativeAndroid } from '../utils/platform';
+import { clearStoredAdminSessionToken } from '../utils/adminSession';
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
@@ -799,9 +800,7 @@ export function getLinkedProviderLabels(user: User | null | undefined): string[]
 
 export const logout = async (): Promise<void> => {
   clearLegacySessionStorage();
-  try {
-    localStorage.removeItem('admin_unlocked_session');
-  } catch {}
+  clearStoredAdminSessionToken();
   try {
     (window as any).AndroidPlayerBridge?.signOutNativeGoogle?.();
   } catch {}

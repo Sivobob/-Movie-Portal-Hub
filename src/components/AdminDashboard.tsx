@@ -80,6 +80,11 @@ import {
 } from '../services/movieStorage';
 import { loginWithGoogle } from '../services/authService';
 import { buildApiUrl } from '../utils/apiConfig';
+import {
+  getAdminAuthorizationHeader,
+  hasAdminAccess,
+  unlockAdminWithPasscode,
+} from '../utils/adminSession';
 import { upgradePosterUrl, normalizeMoviePosters } from '../utils/posterUrl';
 import { formatHumanDuration, parseDurationToSeconds } from '../utils/duration';
 import {
@@ -1375,25 +1380,29 @@ export default function AdminDashboard() {
   // Active filter tab
   const [activeTab, setActiveTab] = useState<'all' | 'Bollywood' | 'Hollywood' | 'Series'>('all');
 
-  const [sessionUnlocked, setSessionUnlocked] = useState(() => {
-    return typeof window !== 'undefined' && localStorage.getItem('admin_unlocked_session') === '20180020511';
-  });
+  const [sessionUnlocked, setSessionUnlocked] = useState(() => hasAdminAccess(isAdmin));
   const [unlockPassword, setUnlockPassword] = useState('');
   const [unlockError, setUnlockError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+
+  useEffect(() => {
+    if (hasAdminAccess(isAdmin)) {
+      setSessionUnlocked(true);
+    }
+  }, [isAdmin]);
+
   const isUnlockedSession = sessionUnlocked;
   const isAuthorizedEmail = isUnlockedSession || isAuthorizedAdminEmail(user?.email);
 
   const authFetch = async (url: string, options: RequestInit = {}) => {
-    let token = 'admin_token_20180020511';
-    try {
-      const liveToken = (await auth.currentUser?.getIdToken()) || (await user?.getIdToken?.());
-      if (liveToken) token = liveToken;
-    } catch (e) {}
+    const authHeader = await getAdminAuthorizationHeader();
     const fullUrl = buildApiUrl(url);
     const headers: Record<string, string> = {
       ...(options.headers as Record<string, string> || {}),
-      'Authorization': `Bearer ${token}`
     };
+    if (authHeader) {
+      headers['Authorization'] = authHeader;
+    }
     return fetch(fullUrl, { ...options, headers });
   };
 
@@ -1948,7 +1957,10 @@ export default function AdminDashboard() {
   useEffect(() => {
     if (!((user && (isAdmin || isAuthorizedEmail)) || isUnlockedSession)) return;
 
-    fetchMovies();
+    const cachedLocal = getLocalMovies();
+    if (cachedLocal.length > 0) {
+      setMovies(sortMoviesList(cachedLocal));
+    }
     checkApiStatus();
     fetchTelegramStatus();
     loadRemoteUpdateConfig();
@@ -3152,13 +3164,18 @@ export default function AdminDashboard() {
             Enter administrator password to access movie management and stream configuration:
           </p>
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              if (unlockPassword.trim() === '20180020511') {
-                localStorage.setItem('admin_unlocked_session', '20180020511');
+              if (unlocking) return;
+              setUnlocking(true);
+              setUnlockError('');
+              const res = await unlockAdminWithPasscode(unlockPassword);
+              setUnlocking(false);
+              if (res.ok) {
+                setUnlockPassword('');
                 setSessionUnlocked(true);
               } else {
-                setUnlockError('Incorrect admin password. Please try again.');
+                setUnlockError(res.error || 'Incorrect admin passcode. Please try again.');
               }
             }}
             className="space-y-3 mb-4"
@@ -3170,7 +3187,7 @@ export default function AdminDashboard() {
                 setUnlockPassword(e.target.value);
                 setUnlockError('');
               }}
-              placeholder="Enter password..."
+              placeholder="Enter passcode..."
               autoFocus
               className="w-full bg-neutral-950 border border-neutral-700 focus:border-yellow-400 rounded-xl px-3.5 py-3 text-xs text-white placeholder-gray-500 focus:outline-none transition-colors text-center font-mono tracking-widest"
             />
@@ -3179,10 +3196,11 @@ export default function AdminDashboard() {
             )}
             <button
               type="submit"
-              className="w-full bg-yellow-400 hover:bg-yellow-500 text-black font-black text-xs py-3 px-4 rounded-xl shadow-lg shadow-yellow-400/20 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 uppercase tracking-wider"
+              disabled={unlocking}
+              className="w-full bg-yellow-400 hover:bg-yellow-500 disabled:opacity-60 text-black font-black text-xs py-3 px-4 rounded-xl shadow-lg shadow-yellow-400/20 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 uppercase tracking-wider"
             >
               <Lock size={15} />
-              <span>Unlock Admin Panel</span>
+              <span>{unlocking ? 'Verifying...' : 'Unlock Admin Panel'}</span>
             </button>
           </form>
           <Link

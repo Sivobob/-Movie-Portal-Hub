@@ -7,6 +7,7 @@ import { Router, Request, Response } from 'express';
 import type { PushSubscription } from 'web-push';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { adminDb } from './firebaseAdmin.ts';
+import { requireAdmin } from './authMiddleware.ts';
 
 const require = createRequire(import.meta.url);
 const webPush = require('web-push') as typeof import('web-push');
@@ -116,7 +117,7 @@ router.post('/unsubscribe', (req: Request, res: Response) => {
   return res.json({ ok: true });
 });
 
-router.post('/broadcast', async (req: Request, res: Response) => {
+router.post('/broadcast', requireAdmin, async (req: Request, res: Response) => {
   const payload = req.body?.payload;
   const incomingSubs: any[] = Array.isArray(req.body?.subscriptions) ? req.body.subscriptions : [];
 

@@ -14,7 +14,12 @@ import express from 'express';
 import { spawnSync } from 'child_process';
 import metadataRouter from './src/server/metadataRouter.ts';
 import telegramRouter, { handleStream, clearTelegramCatalogState } from './src/server/telegramRouter.ts';
-import { requireAdmin } from './src/server/authMiddleware.ts';
+import {
+  requireAdmin,
+  isAdminPasscodeConfigured,
+  verifyAdminPasscode,
+  createAdminSessionToken,
+} from './src/server/authMiddleware.ts';
 import videoRouter from './src/server/videoRouter.ts';
 import downloadCastRouter from './src/server/downloadCastRouter.ts';
 import pushRouter from './src/server/pushRouter.ts';
@@ -68,9 +73,78 @@ app.use((req, _res, next) => {
   next();
 });
 
-// Universal CORS middleware for Android APK and web
+function isOriginAllowed(origin: string, reqHost?: string): boolean {
+  if (!origin) return true;
+  let parsed: URL | null = null;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+
+  const originHost = parsed.host.toLowerCase();
+  const originHostname = parsed.hostname.toLowerCase();
+  if (
+    originHostname === 'localhost' ||
+    originHostname === '127.0.0.1' ||
+    origin.startsWith('capacitor://') ||
+    origin.startsWith('ionic://')
+  ) {
+    return true;
+  }
+
+  if (reqHost && originHost === reqHost.toLowerCase()) {
+    return true;
+  }
+
+  const configuredRaw = (process.env.CORS_ALLOWED_ORIGINS || '').trim();
+  if (configuredRaw) {
+    const patterns = configuredRaw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    return patterns.some((pattern) => {
+      if (pattern === '*') return true;
+      if (pattern.startsWith('*.')) {
+        const suffix = pattern.slice(1); // '.example.com'
+        return originHostname.endsWith(suffix) || originHost.endsWith(suffix);
+      }
+      return origin.toLowerCase() === pattern || originHost === pattern;
+    });
+  }
+
+  return originHostname.endsWith('.pages.dev') || originHostname.endsWith('.run.app');
+}
+
+function isPublicPlaybackOrCatalogRoute(reqPath: string, method: string): boolean {
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') return false;
+  return (
+    reqPath.startsWith('/api/stream') ||
+    reqPath.startsWith('/api/telegram/stream') ||
+    reqPath.startsWith('/api/telegram/hls') ||
+    reqPath.startsWith('/api/telegram/subtitles.vtt') ||
+    reqPath.startsWith('/api/download/file') ||
+    reqPath.startsWith('/api/cast/proxy') ||
+    reqPath === '/api/movies/catalog' ||
+    reqPath === '/api/movies/catalog-meta' ||
+    reqPath === '/api/health'
+  );
+}
+
+// Origin-aware CORS middleware for Android APK, Cloudflare Pages, and configured web origins
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = String(req.headers.origin || '').trim();
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+
+  if (isPublicPlaybackOrCatalogRoute(req.path, req.method)) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  } else if (origin && isOriginAllowed(origin, reqHost)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  } else if (!origin) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
+
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, HEAD');
   res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, Range');
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
@@ -281,7 +355,47 @@ function isServerMovieDeleted(id?: string, title?: string): boolean {
   return serverDeletedMovieIds.has(String(id));
 }
 
-app.post('/api/movies/delete', (req, res) => {
+const adminUnlockAttempts = new Map<string, { count: number; resetAt: number }>();
+const ADMIN_UNLOCK_WINDOW_MS = 15 * 60 * 1000;
+const ADMIN_UNLOCK_MAX_ATTEMPTS = 10;
+
+app.get('/api/admin/session-status', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ passcodeUnlockEnabled: isAdminPasscodeConfigured() });
+});
+
+app.post('/api/admin/unlock', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isAdminPasscodeConfigured()) {
+    return res.status(503).json({
+      error: 'Passcode unlock is not configured on this server. Sign in with an authorized admin account instead.',
+    });
+  }
+
+  const clientIp = String(req.headers['x-forwarded-for'] || req.ip || 'unknown')
+    .split(',')[0]
+    .trim();
+  const now = Date.now();
+  const entry = adminUnlockAttempts.get(clientIp);
+  if (entry && entry.resetAt > now && entry.count >= ADMIN_UNLOCK_MAX_ATTEMPTS) {
+    return res.status(429).json({ error: 'Too many failed unlock attempts. Please wait 15 minutes and try again.' });
+  }
+
+  const passcode = String(req.body?.passcode || '');
+  if (!verifyAdminPasscode(passcode)) {
+    const nextCount = entry && entry.resetAt > now ? entry.count + 1 : 1;
+    adminUnlockAttempts.set(clientIp, {
+      count: nextCount,
+      resetAt: entry && entry.resetAt > now ? entry.resetAt : now + ADMIN_UNLOCK_WINDOW_MS,
+    });
+    return res.status(401).json({ error: 'Invalid admin passcode' });
+  }
+
+  adminUnlockAttempts.delete(clientIp);
+  return res.json({ ok: true, token: createAdminSessionToken() });
+});
+
+app.post('/api/movies/delete', requireAdmin, (req, res) => {
   try {
     const id = String(req.body?.id || '').trim();
     const title = String(req.body?.title || '').trim();

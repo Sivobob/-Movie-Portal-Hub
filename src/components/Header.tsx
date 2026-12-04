@@ -11,10 +11,17 @@ import {
   Search,
 } from 'lucide-react';
 import { isNativeAndroid, isInstalledPhoneApp } from '../utils/platform';
+import { useAuth } from '../context/AuthContext';
+import {
+  hasAdminAccess,
+  unlockAdminWithPasscode,
+  clearStoredAdminSessionToken,
+} from '../utils/adminSession';
 
 export default function Header() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { isAdmin } = useAuth();
 
   const isAndroid = isNativeAndroid();
 
@@ -23,11 +30,10 @@ export default function Header() {
   const [showPasswordText, setShowPasswordText] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [isSuccessUnlocked, setIsSuccessUnlocked] = useState(false);
+  const [verifyingPasscode, setVerifyingPasscode] = useState(false);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const isUnlockedSession =
-    typeof window !== 'undefined' &&
-    localStorage.getItem('admin_unlocked_session') === '20180020511';
+  const isUnlockedSession = hasAdminAccess(isAdmin);
 
   const handleSettingsClick = () => {
     setPasswordError('');
@@ -35,12 +41,16 @@ export default function Header() {
     setShowSettingsModal(true);
   };
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (verifyingPasscode) return;
     setPasswordError('');
+    setVerifyingPasscode(true);
 
-    if (adminPassword.trim() === '20180020511') {
-      localStorage.setItem('admin_unlocked_session', '20180020511');
+    const result = await unlockAdminWithPasscode(adminPassword);
+    setVerifyingPasscode(false);
+
+    if (result.ok) {
       setIsSuccessUnlocked(true);
       setTimeout(() => {
         setShowSettingsModal(false);
@@ -49,12 +59,12 @@ export default function Header() {
         navigate('/admin');
       }, 350);
     } else {
-      setPasswordError('Invalid admin password. Please try again.');
+      setPasswordError(result.error || 'Invalid admin passcode. Please try again.');
     }
   };
 
   const handleLockAdminSession = () => {
-    localStorage.removeItem('admin_unlocked_session');
+    clearStoredAdminSessionToken();
     setShowSettingsModal(false);
     navigate('/');
   };

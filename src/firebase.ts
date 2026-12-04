@@ -3,8 +3,6 @@ import { getAuth } from 'firebase/auth';
 import { getStorage } from 'firebase/storage';
 import {
   Firestore,
-  doc,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
@@ -12,7 +10,6 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   hydrateFirestoreQuotaStatus,
-  isFirestoreWriteAllowed,
   isQuotaErrorLike,
   markFirestoreQuotaExhausted,
 } from './services/firestoreQuotaService';
@@ -27,25 +24,28 @@ const databaseId: string | undefined =
   rawDatabaseId && rawDatabaseId !== '(default)' ? rawDatabaseId : undefined;
 
 // Cleanup any old failed Firestore IndexedDB mutation queues from previous sessions (never delete Firebase Auth persistence!)
-if (typeof window !== 'undefined' && window.indexedDB && !isFirestoreWriteAllowed()) {
-  try {
-    if (window.indexedDB.databases) {
-      window.indexedDB.databases().then((dbs) => {
-        dbs.forEach((d) => {
-          const dbName = String(d.name || '');
-          const lower = dbName.toLowerCase();
-          if (
-            dbName &&
-            lower.startsWith('firestore') &&
-            !lower.includes('auth') &&
-            !lower.includes('localstorage')
-          ) {
-            try { window.indexedDB.deleteDatabase(dbName); } catch {}
-          }
-        });
-      }).catch(() => {});
-    }
-  } catch {}
+if (typeof window !== 'undefined' && window.indexedDB) {
+  hydrateFirestoreQuotaStatus().then((allowed) => {
+    if (allowed) return;
+    try {
+      if (window.indexedDB.databases) {
+        window.indexedDB.databases().then((dbs) => {
+          dbs.forEach((d) => {
+            const dbName = String(d.name || '');
+            const lower = dbName.toLowerCase();
+            if (
+              dbName &&
+              lower.startsWith('firestore') &&
+              !lower.includes('auth') &&
+              !lower.includes('localstorage')
+            ) {
+              try { window.indexedDB.deleteDatabase(dbName); } catch {}
+            }
+          });
+        }).catch(() => {});
+      }
+    } catch {}
+  }).catch(() => {});
 }
 
 function createFirestoreInstance(): Firestore {
@@ -116,18 +116,6 @@ export const db: Firestore = createFirestoreInstance();
 export const auth = getAuth(app);
 
 export const storage = getStorage(app);
-
-// Validate Firestore connectivity on startup only if write quota is normal
-async function testConnection() {
-  if (typeof window === 'undefined') return;
-  if (navigator.onLine === false) return;
-  await hydrateFirestoreQuotaStatus().catch(() => true);
-  if (!isFirestoreWriteAllowed()) return;
-  try {
-    await getDocFromServer(doc(db, 'app_config', 'connection')).catch(() => {});
-  } catch {}
-}
-testConnection();
 
 export enum OperationType {
   CREATE = 'create',

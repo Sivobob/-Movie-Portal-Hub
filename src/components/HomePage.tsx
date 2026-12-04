@@ -221,7 +221,7 @@ export default function HomePage() {
 
   useEffect(() => {
     loadUserHistory();
-  }, [loadUserHistory, playingMovie]);
+  }, [loadUserHistory]);
 
   useEffect(() => {
     const onWatchUpdate = () => {

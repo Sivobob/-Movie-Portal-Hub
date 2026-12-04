@@ -114,7 +114,7 @@ export function getRemoteApiBaseUrl(): string {
   } catch {}
 
   if (!isNativeAppRuntime()) {
-    return '';
+    return ENV_BACKEND_URL || '';
   }
 
   if (isLoadedOnRemoteLiveWebOrigin()) {
@@ -221,9 +221,9 @@ export function getApiBaseUrl(): string {
     }
   } catch {}
 
-  // 2. If running in regular web browser (Chrome on AI Studio, Render, Vercel, etc.), use relative paths
+  // 2. Regular web browser: use VITE_API_BASE_URL when configured (e.g. Cloudflare Pages), otherwise relative paths
   if (!isNativeAppRuntime()) {
-    return '';
+    return ENV_BACKEND_URL || '';
   }
 
   // 3. For Native APK loaded on a live HTTPS server: use same-origin unless another remote transcode server was resolved
