@@ -34,38 +34,42 @@ A full-featured movie, series, and anime streaming web app, Progressive Web App 
 
 ---
 
-## D. Deployment Guide for Cloudflare Pages (Free Tier)
+## D. Deployment Guide for Cloudflare Workers & Pages (Free Tier)
 
-Cloudflare Pages hosts the static SPA (`dist/`) for free with automatic GitHub CI/CD previews and custom domain SSL.
+Cloudflare hosts the static SPA (`dist/`) for free via either **Cloudflare Workers Static Assets** (`npx wrangler deploy` — default for new Cloudflare Git imports) or **Classic Cloudflare Pages** with automatic GitHub CI/CD previews and custom domain SSL.
 
-### 1. Connect GitHub Repository to Cloudflare Pages
+### 1. Connect GitHub Repository to Cloudflare
 1. Push your repository to GitHub.
-2. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com/) and navigate to **Workers & Pages** > **Create** > **Pages** > **Connect to Git**.
+2. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com/) and navigate to **Workers & Pages** > **Create** > **Import a repository**.
 3. Authorize GitHub and select your `MOVIEHub` repository (`Sivobob/-Movie-Portal-Hub` or your fork).
 
-### 2. Configure Build Settings
-Use these exact settings in Cloudflare Pages:
+### 2. Configure Build & Deploy Settings
+Use these exact settings in Cloudflare:
 
-| Setting | Value |
-| --- | --- |
-| **Production branch** | `main` |
-| **Framework preset** | `Vite` |
-| **Build command** | `npm run build:pages` |
-| **Build output directory** | `dist` |
-| **Root directory** | `/` (leave blank) |
+| Setting | Workers Static Assets (Default) | Classic Cloudflare Pages |
+| --- | --- | --- |
+| **Production branch** | `main` | `main` |
+| **Build command** | `bun run build:pages` *(or `npm run build:pages`)* | `npm run build:pages` *(or `bun run build:pages`)* |
+| **Deploy command** | `npx wrangler deploy` | *(Handled automatically by Pages)* |
+| **Build output directory** | `./dist` *(configured in `wrangler.jsonc`)* | `dist` |
+| **Root directory** | `/` *(leave blank)* | `/` *(leave blank)* |
 
-> **Why `npm run build:pages`?** `npm run build` compiles both the Vite SPA and the Node server (`dist/server.js`). Cloudflare Pages only hosts static files from `dist/`, so `npm run build:pages` runs `vite build` cleanly without shipping server artifacts into `dist/`.
+> **Why `build:pages` + `wrangler.jsonc`?**
+> - `build:pages` runs `vite build` cleanly without compiling `dist/server.js` into `dist/`.
+> - `public/.assetsignore` also excludes `server.js` so backend code is never uploaded as a public asset even if `bun run build` is used.
+> - `wrangler.jsonc` pre-configures `"directory": "./dist"` and `"not_found_handling": "single-page-application"`, preventing Wrangler from auto-installing `@cloudflare/vite-plugin` or running a duplicate build during `npx wrangler deploy`.
 
-### 3. Build Environment Variables (Cloudflare Pages)
-In Cloudflare Pages **Settings > Environment variables**, add:
+### 3. Build Environment Variables (Cloudflare)
+In Cloudflare **Settings > Variables and Secrets** (or **Build > Variables**), add:
 
-- `NODE_VERSION` = `20` (recommended for Vite 6 + React 19)
+- `NODE_VERSION` = `20` *(optional; Cloudflare already provides Node 24 + Bun 1.4)*
 - `VITE_API_BASE_URL` = `https://your-backend-host.example.com` *(URL of your hosted Express `server.ts` instance on Cloud Run, Render, Railway, or Fly.io — omit trailing slash)*
 - `VITE_OMDB_API_KEY` = *(optional)* your OMDb API key for client-side metadata lookups
 
-### 4. Included Cloudflare Pages Routing & Security Files
-Both files in `public/` are automatically copied into `dist/` during `vite build`:
-- **`public/_redirects`**: Contains `/* /index.html 200` so direct navigation and page refreshes on `/search`, `/my-list`, `/downloads`, `/settings`, `/me`, `/login`, and `/admin` return HTTP 200 instead of 404.
+### 4. Included Cloudflare Routing & Security Files
+All files in `public/` are automatically copied into `dist/` during `vite build`:
+- **`wrangler.jsonc`**: Configures Cloudflare Workers Static Assets (`directory: "./dist"`, `not_found_handling: "single-page-application"`) for direct SPA route refreshes on `/search`, `/my-list`, `/downloads`, `/settings`, `/me`, `/login`, and `/admin`. Classic Cloudflare Pages also falls back to `/index.html` automatically when no `404.html` exists.
+- **`public/.assetsignore`**: Ensures `server.js` is excluded from static asset uploads.
 - **`public/_headers`**:
   - Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`.
   - Sets `Cross-Origin-Opener-Policy: same-origin-allow-popups` on `/*` so Firebase Google Sign-In popups work cleanly.
@@ -167,7 +171,7 @@ npm run build
 
 | Issue | Cause & Fix |
 | --- | --- |
-| **404 on page refresh (e.g. `/search`, `/admin`)** | Ensure `public/_redirects` (`/* /index.html 200`) is present and copied into `dist/_redirects` by `npm run build:pages`. |
+| **404 on page refresh (e.g. `/search`, `/admin`)** | Ensure `wrangler.jsonc` has `"not_found_handling": "single-page-application"` (do not add `/* /index.html 200` in `_redirects`, which causes Cloudflare Workers error `100324`). |
 | **`auth/unauthorized-domain` on Google/Email Sign-In** | Add your `*.pages.dev` and custom domain under **Firebase Console > Authentication > Settings > Authorized domains**. |
 | **Google Sign-In popup blocked or closes without session** | Confirm `public/_headers` includes `Cross-Origin-Opener-Policy: same-origin-allow-popups`. Ensure third-party cookies/popups are not blocked. |
 | **CORS errors calling remote Express backend** | Verify `VITE_API_BASE_URL` has no trailing slash and matches your backend HTTPS URL, and add your Cloudflare Pages origin to `CORS_ALLOWED_ORIGINS` on the backend. |
@@ -180,8 +184,8 @@ npm run build
 
 ```text
 ├── public/
-│   ├── _headers              # Cloudflare Pages security & cache headers
-│   ├── _redirects            # Cloudflare Pages SPA fallback (/* /index.html 200)
+│   ├── .assetsignore         # Excludes server.js from Cloudflare asset uploads
+│   ├── _headers              # Cloudflare security & cache headers
 │   ├── manifest.webmanifest  # PWA manifest
 │   ├── movies-seed.json      # Static catalog seed (~3.8 MB)
 │   ├── posters/              # Local poster images

@@ -8,7 +8,6 @@ import {
   X,
   KeyRound,
   LogOut,
-  Search,
 } from 'lucide-react';
 import { isNativeAndroid, isInstalledPhoneApp } from '../utils/platform';
 import { useAuth } from '../context/AuthContext';
@@ -296,17 +295,8 @@ export default function Header() {
             </span>
           </button>
 
-          {/* Right Header Controls: Search Icon + Circular M Profile Icon */}
-          <div className="flex items-center gap-2.5 flex-shrink-0">
-            <button
-              type="button"
-              onClick={() => navigate('/search')}
-              aria-label="Search movies and series"
-              className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
-            >
-              <Search size={21} className="stroke-[2]" />
-            </button>
-
+          {/* Right Header Controls: Circular M Profile Icon */}
+          <div className="flex items-center gap-2.5 flex-shrink-0 min-h-10">
             <button
               type="button"
               onClick={() => navigate('/me')}

@@ -16,6 +16,8 @@
     "androidScheme": "https",
     "cleartext": true,
     "allowNavigation": [
+      "moviehubb.movieboxproapk007711.workers.dev",
+      "*.workers.dev",
       "ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app",
       "ais-dev-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app",
       "ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app",

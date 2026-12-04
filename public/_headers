@@ -20,6 +20,10 @@
 /version.json
   Cache-Control: no-cache, no-store, must-revalidate
 
+/api/health
+  Content-Type: application/json
+  Cache-Control: no-cache, no-store, must-revalidate
+
 /manifest.webmanifest
   Cache-Control: no-cache, no-store, must-revalidate
 

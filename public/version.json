@@ -4,10 +4,10 @@
   "latestVersionCode": 35355,
   "minimumRequiredVersionCode": 35355,
   "otaEnabled": true,
-  "liveAppUrl": "https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app",
+  "liveAppUrl": "https://moviehubb.movieboxproapk007711.workers.dev",
   "apkUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
   "apkDownloadUrl": "https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk",
-  "isMandatory": true,
+  "isMandatory": false,
   "updateMessage": "Movie Hub v3.5.355: Android real-time Firestore & Telegram catalog synchronization fix.",
   "releaseNotes": "v3.5.355: Fixed Android APK Firebase & Telegram catalog sync, live backend discovery, and cache refresh."
 }

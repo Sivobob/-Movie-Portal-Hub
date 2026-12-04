@@ -1,0 +1,13 @@
+{
+  "status": "ok",
+  "version": "3.9.999",
+  "otaEnabled": true,
+  "forceOta": true,
+  "liveAppUrl": "https://moviehubb.movieboxproapk007711.workers.dev",
+  "ffmpegAvailable": false,
+  "ffprobeAvailable": false,
+  "telegramConfigured": false,
+  "telegramConnected": false,
+  "hlsSupported": false,
+  "transcodeSupported": false
+}

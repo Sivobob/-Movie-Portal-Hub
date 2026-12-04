@@ -190,6 +190,7 @@ public class MainActivity extends BridgeActivity {
     private static final String SYNC_LOG_TAG = "MovieHubSync";
     private ConnectivityManager.NetworkCallback syncNetworkCallback = null;
     private static final String[] LIVE_WEB_CANDIDATES = new String[] {
+        "https://moviehubb.movieboxproapk007711.workers.dev",
         "https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app",
         "https://ais-dev-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app",
         "https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app",

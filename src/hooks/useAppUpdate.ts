@@ -11,7 +11,6 @@ import {
   normalizeRemoteUpdateConfig,
   pickHigherRemoteUpdateConfig,
   isAppUpdateRequired,
-  hasNewerApkRelease,
   OFFICIAL_APK_DIRECT_URL,
 } from '../services/appUpdateConfig';
 import { recordApkDownloadClick } from '../services/appStatsService';
@@ -50,8 +49,8 @@ export function useAppUpdate() {
 
   const evaluateUpdateState = useCallback(
     (installed: InstalledAppVersion, remote: RemoteUpdateConfig | null) => {
-      const mandatory = Boolean(remote && isAppUpdateRequired(installed, remote) && remote.isMandatory !== false);
-      const available = Boolean(remote && (mandatory || hasNewerApkRelease(installed, remote)));
+      const mandatory = Boolean(remote && isAppUpdateRequired(installed, remote) && remote.isMandatory === true);
+      const available = mandatory;
       setIsMandatoryUpdate(mandatory);
       setHasUpdateAvailable(available);
       if (typeof window !== 'undefined') {

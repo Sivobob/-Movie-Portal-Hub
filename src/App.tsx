@@ -24,6 +24,7 @@ import { syncAppPreferencesFromFirestore } from './services/userPreferencesServi
 import { MoviesProvider } from './context/MoviesContext';
 import OnboardingScreen from './components/OnboardingScreen';
 import { hasAdminAccess, unlockAdminWithPasscode } from './utils/adminSession';
+import { startLiveDeploySync } from './utils/liveDeploySync';
 
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 const SearchPage = lazy(() => import('./components/SearchPage'));
@@ -260,6 +261,7 @@ function AppContent() {
 
 export default function App() {
   useEffect(() => {
+    const stopLiveDeploySync = startLiveDeploySync();
     handleRedirectResult().catch(() => {});
     registerActiveDeviceInstall(CURRENT_VERSION_NAME).catch(() => {});
 
@@ -276,6 +278,10 @@ export default function App() {
     } else {
       syncLiveAppOriginToFirestoreIfPublished().catch(() => {});
     }
+
+    return () => {
+      stopLiveDeploySync();
+    };
   }, []);
 
   return (
