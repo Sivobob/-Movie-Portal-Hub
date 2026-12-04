@@ -75,6 +75,11 @@ import {
   normalizeSeriesSeasons,
   reconcileSeasonEpisodes,
 } from '../utils/seriesCompleteness.ts';
+import {
+  canonicalMovieTitleKey,
+  dedupeMoviesCatalog,
+  isJunkCatalogRecord,
+} from '../utils/catalogDedupe.ts';
 
 function getOmdbApiKey(): string {
   return process.env.OMDB_API_KEY || process.env.VITE_OMDB_API_KEY || 'b848039c';
@@ -2745,7 +2750,11 @@ function pipeFfmpegMp4Stream(opts: {
     const msg = chunk.toString().trim();
     if (msg) {
       lastErrLine = msg;
-      if (msg.toLowerCase().includes('error')) {
+      if (
+        msg.toLowerCase().includes('error') &&
+        !msg.includes('Error writing trailer') &&
+        !msg.includes('Immediate exit requested')
+      ) {
         console.warn(`[FFmpeg ${modeLabel}]`, msg);
       }
     }
@@ -4800,24 +4809,14 @@ function normalizeDupTitleKey(title: string): string {
     'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p',
     'ǫ': 'q', 'ʀ': 'r', 'ѕ': 's', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z'
   };
-  return String(title || '')
-    .replace(/[ᴀ-ᴢ]/g, (ch) => smallCapsMap[ch] || ch)
-    .toLowerCase()
-    .replace(/\((?:tv\s*series|film|movie|series|\d{4})\)/gi, '')
+  const normSmall = String(title || '').replace(/[ᴀ-ᴢ]/g, (ch) => smallCapsMap[ch] || ch);
+  return canonicalMovieTitleKey(normSmall)
     .replace(/\b(?:seasons?|sessions?|s)\s*\d{1,2}\b/gi, '')
     .replace(/\b(?:anime|movie|web\s*series|series)\b/gi, '')
     .replace(
       /\b(?:hdtc|hdts|tsrip|tcrip|hdcam|camrip|predvd|dvdscr|telesync|telecine|cinevood|cinevoo|cinewood|cinvood|holl[\s._-]*print(?:ed)?|hollywood[\s._-]*print(?:ed)?|hall[\s._-]*print)\b/gi,
       ''
     )
-    .replace(/\bviii\b/g, '8')
-    .replace(/\bvii\b/g, '7')
-    .replace(/\bvi\b/g, '6')
-    .replace(/\biv\b/g, '4')
-    .replace(/\biii\b/g, '3')
-    .replace(/\bii\b/g, '2')
-    .replace(/\bix\b/g, '9')
-    .replace(/&/g, 'and')
     .replace(/[^a-z0-9]+/g, '');
 }
 
@@ -4938,16 +4937,17 @@ function writeFileAtomicSync(targetPath: string, content: string) {
 }
 
 function writeSeedCatalogToDisk(items: any[]) {
-  const sanitized = (Array.isArray(items) ? items : []).filter(
-    (m) =>
-      m &&
-      m.id &&
-      m.title &&
-      m.title !== 'undefined' &&
-      !String(m.id).includes('4451036277') &&
-      !String(m.id).includes('4498557265') &&
-      !String(m.id).includes('3432917101') &&
-      !String(m.id).includes('4340768605')
+  const sanitized = dedupeMoviesCatalog(
+    (Array.isArray(items) ? items : []).filter(
+      (m) =>
+        m &&
+        m.id &&
+        !isJunkCatalogRecord(m) &&
+        !String(m.id).includes('4451036277') &&
+        !String(m.id).includes('4498557265') &&
+        !String(m.id).includes('3432917101') &&
+        !String(m.id).includes('4340768605')
+    )
   );
   const payload = JSON.stringify(sanitized);
   try {
@@ -4972,7 +4972,7 @@ function isValidLocalPosterFile(posterUrl?: string | null): boolean {
   for (const dir of [POSTER_PUBLIC_DIR, POSTER_DIST_DIR]) {
     try {
       const full = path.join(dir, rel);
-      if (fs.existsSync(full) && fs.statSync(full).size > 1024) return true;
+      if (fs.existsSync(full) && fs.statSync(full).size >= 5000) return true;
     } catch {}
   }
   return false;
@@ -4995,7 +4995,7 @@ function readMergedSeedCatalog(): any[] {
       const raw = JSON.parse(fs.readFileSync(seedPath, 'utf8'));
       if (!Array.isArray(raw)) continue;
       for (const item of raw) {
-        if (!item || !item.id) continue;
+        if (!item || !item.id || isJunkCatalogRecord(item)) continue;
         const id = String(item.id);
         const prev = byId.get(id);
         if (!prev) {
@@ -5027,7 +5027,7 @@ function readMergedSeedCatalog(): any[] {
       }
     } catch {}
   }
-  return Array.from(byId.values());
+  return dedupeMoviesCatalog(Array.from(byId.values()));
 }
 
 function isValidImageBuffer(buf: any): buf is Buffer {
@@ -5052,11 +5052,57 @@ function savePosterBufferToDisk(fileName: string, buf: Buffer): string {
   return `/posters/${cleanName}`;
 }
 
-function runFfmpegFrameExtract(inputPath: string, outputPath: string, seekZero = false): Promise<boolean> {
+function measureJpegLumaAvg(jpgPath: string): Promise<number | null> {
   return new Promise((resolve) => {
-    const args = seekZero
-      ? ['-y', '-loglevel', 'error', '-ss', '0', '-i', inputPath, '-frames:v', '1', '-vf', 'scale=720:-1', '-q:v', '2', outputPath]
-      : ['-y', '-loglevel', 'error', '-i', inputPath, '-vf', 'thumbnail=12,scale=720:-1', '-frames:v', '1', '-q:v', '2', outputPath];
+    let settled = false;
+    let out = '';
+    const proc = spawn(
+      'ffmpeg',
+      ['-i', jpgPath, '-vf', 'signalstats,metadata=mode=print:file=-', '-f', 'null', '-'],
+      { stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { proc.kill('SIGKILL'); } catch {}
+        resolve(null);
+      }
+    }, 3500);
+    proc.stdout?.on('data', (d) => {
+      out += d.toString();
+    });
+    proc.on('error', () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    });
+    proc.on('exit', () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        const m = out.match(/lavfi\.signalstats\.YAVG=([\d.]+)/);
+        resolve(m ? parseFloat(m[1]) : null);
+      }
+    });
+  });
+}
+
+function runFfmpegFrameExtract(
+  inputPath: string,
+  outputPath: string,
+  seekZero = false,
+  customSeekSec?: number,
+  timeoutMs = 9000
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const args =
+      typeof customSeekSec === 'number' && customSeekSec > 0
+        ? ['-y', '-loglevel', 'error', '-ss', String(customSeekSec), '-i', inputPath, '-frames:v', '1', '-vf', 'scale=720:-1', '-q:v', '2', outputPath]
+        : seekZero
+        ? ['-y', '-loglevel', 'error', '-ss', '0', '-i', inputPath, '-frames:v', '1', '-vf', 'scale=720:-1', '-q:v', '2', outputPath]
+        : ['-y', '-loglevel', 'error', '-i', inputPath, '-vf', 'thumbnail=24,scale=720:-1', '-frames:v', '1', '-q:v', '2', outputPath];
     let settled = false;
     let proc: ChildProcess | null = null;
     const timer = setTimeout(() => {
@@ -5065,7 +5111,7 @@ function runFfmpegFrameExtract(inputPath: string, outputPath: string, seekZero =
         try { proc?.kill('SIGKILL'); } catch {}
         resolve(false);
       }
-    }, 7000);
+    }, timeoutMs);
     try {
       proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'ignore'] });
       proc.on('error', () => {
@@ -5075,13 +5121,21 @@ function runFfmpegFrameExtract(inputPath: string, outputPath: string, seekZero =
           resolve(false);
         }
       });
-      proc.on('exit', (code) => {
+      proc.on('exit', async (code) => {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           try {
-            const ok = code === 0 && fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1500;
-            resolve(ok);
+            if (code !== 0 || !fs.existsSync(outputPath) || fs.statSync(outputPath).size < 5000) {
+              resolve(false);
+              return;
+            }
+            const avg = await measureJpegLumaAvg(outputPath);
+            if (avg !== null && (avg < 22 || avg > 215)) {
+              resolve(false);
+              return;
+            }
+            resolve(true);
           } catch {
             resolve(false);
           }
@@ -5125,8 +5179,9 @@ async function extractTelegramPosterToFile(opts: {
   msgId: number;
   docId: string;
   expectedTitle?: string;
+  streamUrl?: string;
 }): Promise<string> {
-  const { client, peer, msgMap, msgId, docId, expectedTitle } = opts;
+  const { client, peer, msgMap, msgId, docId, expectedTitle, streamUrl } = opts;
   if (!client || !docId) return '';
 
   const safeBase = docId.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -5193,15 +5248,36 @@ async function extractTelegramPosterToFile(opts: {
     } catch {}
   }
 
+  // Step B1: Fast mid-movie HTTP Range seek at 45s / 90s to avoid solid-black opening fade-ins
+  if (streamUrl) {
+    const internalPort = process.env.INTERNAL_APP_PORT || '3000';
+    const localStreamUrl = `http://127.0.0.1:${internalPort}/api/telegram/stream?url=${encodeURIComponent(streamUrl)}`;
+    const tmpSeekJpg = path.join(os.tmpdir(), `tg_seek_${safeBase}_${Date.now()}.jpg`);
+    try {
+      for (const seekSec of [45, 90, 15]) {
+        const ok = await runFfmpegFrameExtract(localStreamUrl, tmpSeekJpg, false, seekSec, 10000);
+        if (ok) {
+          const jpgBuf = fs.readFileSync(tmpSeekJpg);
+          if (isValidImageBuffer(jpgBuf) && jpgBuf.length >= 5000) {
+            return savePosterBufferToDisk(fileName, jpgBuf);
+          }
+        }
+      }
+    } catch {}
+    finally {
+      try { if (fs.existsSync(tmpSeekJpg)) fs.unlinkSync(tmpSeekJpg); } catch {}
+    }
+  }
+
   const doc = targetMsg?.media?.document || targetMsg?.document;
 
-  // Step B: Crisp 720px HD video frame extracted from first ~2.5 MB via GramJS fetchBlock + ffmpeg
+  // Step B2: Crisp 720px HD video frame extracted from first ~2.5 MB via GramJS fetchBlock + ffmpeg
   if (doc?.id && doc?.accessHash) {
     const tmpVid = path.join(os.tmpdir(), `tg_vid_${safeBase}_${Date.now()}.bin`);
     const tmpJpg = path.join(os.tmpdir(), `tg_jpg_${safeBase}_${Date.now()}.jpg`);
     try {
       const totalSize = Number(doc.size || 0);
-      const maxBlocks = totalSize > 0 ? Math.min(3, Math.max(1, Math.ceil(totalSize / (512 * 1024)))) : 3;
+      const maxBlocks = totalSize > 0 ? Math.min(5, Math.max(1, Math.ceil(totalSize / (512 * 1024)))) : 4;
       const blockBuffers: Buffer[] = [];
       for (let b = 0; b < maxBlocks; b++) {
         const blk = await Promise.race([
@@ -5213,13 +5289,16 @@ async function extractTelegramPosterToFile(opts: {
       }
       if (blockBuffers.length > 0) {
         fs.writeFileSync(tmpVid, Buffer.concat(blockBuffers));
-        let ok = await runFfmpegFrameExtract(tmpVid, tmpJpg, false);
+        let ok = await runFfmpegFrameExtract(tmpVid, tmpJpg, false, 3);
+        if (!ok) {
+          ok = await runFfmpegFrameExtract(tmpVid, tmpJpg, false);
+        }
         if (!ok) {
           ok = await runFfmpegFrameExtract(tmpVid, tmpJpg, true);
         }
         if (ok) {
           const jpgBuf = fs.readFileSync(tmpJpg);
-          if (isValidImageBuffer(jpgBuf)) {
+          if (isValidImageBuffer(jpgBuf) && jpgBuf.length >= 5000) {
             return savePosterBufferToDisk(fileName, jpgBuf);
           }
         }
@@ -6402,6 +6481,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
             msgId: effectivePrimary.msgId,
             docId: posterDocId,
             expectedTitle: draft.title || mergedParsed.cleanTitle,
+            streamUrl: effectivePrimary.streamUrl,
           }).catch(() => '');
           if (extracted) resolvedPoster = extracted;
         }
@@ -7673,7 +7753,7 @@ async function runBulkChannelSyncWorker(params: {
           classified.durationSec,
           classified.sizeBytes
         );
-        if (parsedMeta.isSampleOrClip) {
+        if (parsedMeta.isSampleOrClip || looksGenericTelegramName(parsedMeta.cleanTitle)) {
           bulkSyncJob.skippedNonVideo++;
           continue;
         }
@@ -7898,6 +7978,7 @@ async function runBulkChannelSyncWorker(params: {
             msgId: effectivePrimary.msgId,
             docId: posterDocId,
             expectedTitle: matched.title || mergedParsed.cleanTitle,
+            streamUrl: effectivePrimary.streamUrl,
           }).catch(() => '');
           if (extracted) resolvedPoster = extracted;
         }
@@ -8885,6 +8966,7 @@ async function repairMissingPostersInCatalog(): Promise<{
           msgId: ref.msgId,
           docId: m.id,
           expectedTitle: matched?.title || parsedMeta.cleanTitle || m.title,
+          streamUrl: String(m?.streamingUrl || m?.seasons?.[0]?.episodes?.[0]?.streamUrl || '').trim(),
         }).catch(() => '');
         if (extracted) {
           nextPoster = extracted;

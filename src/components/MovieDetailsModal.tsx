@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import SeriesEpisodesSection from './SeriesEpisodesSection';
 import DownloadOptionsModal from './DownloadOptionsModal';
+import QualityServerSelectionModal from './QualityServerSelectionModal';
 import CastCrewPage, {
   CastMemberItem,
   CrewMemberItem,
@@ -630,18 +631,28 @@ export default function MovieDetailsModal({
     showToast('Review deleted');
   };
 
+  const [showQualityModal, setShowQualityModal] = useState(false);
+
   const startPlayback = (sIdx = safeSeasonIndex, eIdx = primaryEpIdx) => {
+    setShowQualityModal(true);
+  };
+
+  const handleQualityServerSelected = (quality: string, serverNum: number, streamUrl: string) => {
+    setShowQualityModal(false);
     abortLocalBridgeStreams();
-    const enrichedMovie = enrichMovieWithResolvedDuration(sIdx, eIdx);
+    const enrichedMovie = enrichMovieWithResolvedDuration(safeSeasonIndex, primaryEpIdx);
     onWatchNow(
       {
         ...enrichedMovie,
+        streamingUrl: streamUrl,
+        selectedQuality: quality,
+        selectedServer: serverNum,
         ...(!hasRealSeasons && !enrichedMovie?.streamingUrl && rawStreamUrl
-          ? { streamingUrl: rawStreamUrl }
+          ? { streamingUrl: streamUrl }
           : {}),
       },
-      sIdx,
-      eIdx,
+      safeSeasonIndex,
+      primaryEpIdx,
       selectedLanguage
     );
   };
@@ -937,31 +948,7 @@ export default function MovieDetailsModal({
                 </span>
               </button>
 
-              {/* Quality Badge Underneath Watch Now Button */}
-              {(() => {
-                const qualText = [
-                  movie?.qualityBadge,
-                  movie?.sourceFileName,
-                  movie?.sourceCaption,
-                  movie?.title,
-                  movie?.description,
-                ].filter(Boolean).join(' ').toLowerCase();
 
-                const isFullPrint = /full[\s._-]*print|fullprint|holl[\s._-]*print|hollywood[\s._-]*print|hdtc|hdts|tsrip|cam/i.test(qualText);
-                const badgeLabel = isFullPrint ? 'HOLL PRINT' : /4k|uhd|2160p/i.test(qualText) ? '4K' : /1080p|fhd/i.test(qualText) ? 'HD' : 'HD';
-
-                return (
-                  <div className="flex items-center justify-center pt-2.5 pb-0.5">
-                    <span className={`text-[11px] font-extrabold px-3.5 py-1 rounded-md tracking-wider uppercase shadow-md ${
-                      isFullPrint
-                        ? 'bg-amber-500/25 text-amber-300 border border-amber-500/50'
-                        : 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/50'
-                    }`}>
-                      {badgeLabel}
-                    </span>
-                  </div>
-                );
-              })()}
             </div>
 
             {/* 4. FOUR CIRCULAR ACTION BUTTONS: Add to Watchlist | Rate & Review | Mark as Watched | More */}
@@ -1449,6 +1436,16 @@ export default function MovieDetailsModal({
         title={movie.title || 'Movie'}
         videoUrl={rawStreamUrl}
         poster={movie.posterUrl || movie.backdropUrl}
+      />
+
+      {/* Quality & Server Selection Bottom Sheet */}
+      <QualityServerSelectionModal
+        isOpen={showQualityModal}
+        onClose={() => setShowQualityModal(false)}
+        movie={movie}
+        seasonIndex={safeSeasonIndex}
+        episodeIndex={primaryEpIdx}
+        onSelectServer={handleQualityServerSelected}
       />
       </motion.div>
     </div>

@@ -106,6 +106,11 @@ function scoreMatch(item: MetadataSearchItem, queryWords: string[], queryYear: s
   return matchedWords * 2 + yearBonus;
 }
 
+const WIKI_HEADERS = {
+  Accept: 'application/json',
+  'User-Agent': 'MoviePortalHub/3.5 (https://github.com/Sivobob/-Movie-Portal-Hub)',
+};
+
 export async function searchWikipediaFilmSuggestions(query: string): Promise<MetadataSearchItem[]> {
   try {
     const trimmed = query.trim();
@@ -119,7 +124,7 @@ export async function searchWikipediaFilmSuggestions(query: string): Promise<Met
       `&piprop=original|thumbnail&pithumbsize=1000&pilicense=any&origin=*&format=json`;
 
     const res = await fetch(searchUrl, {
-      headers: { Accept: 'application/json' },
+      headers: WIKI_HEADERS,
     });
     if (!res.ok) return [];
 
@@ -233,7 +238,7 @@ export async function fetchWikipediaFilmDetail(wikiId: string): Promise<Metadata
       `&exintro=1&explaintext=1&exchars=900&piprop=original|thumbnail&pithumbsize=1000&pilicense=any&origin=*&format=json`;
 
     const res = await fetch(detailUrl, {
-      headers: { Accept: 'application/json' },
+      headers: WIKI_HEADERS,
     });
     if (!res.ok) return null;
 

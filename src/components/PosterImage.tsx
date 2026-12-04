@@ -81,7 +81,13 @@ export default function PosterImage({
     const isNative = Capacitor.isNativePlatform();
     const remoteBackend = isNative ? getRemoteTranscodeBackendUrl() : '';
     if (!isNative || remoteBackend) {
-      const primaryHttp = rawList.find((u) => ALLOWED_PROXY_HOST_RE.test(u));
+      const wikiUrl = rawList.find((u) => /wikimedia\.org/i.test(u));
+      if (wikiUrl) {
+        const proxyPath = `/api/metadata/poster-proxy?url=${encodeURIComponent(wikiUrl)}`;
+        const resolvedProxy = isNative && remoteBackend ? `${remoteBackend}${proxyPath}` : proxyPath;
+        if (!rawList.includes(resolvedProxy)) rawList.unshift(resolvedProxy);
+      }
+      const primaryHttp = rawList.find((u) => ALLOWED_PROXY_HOST_RE.test(u) && !/wikimedia\.org/i.test(u));
       if (primaryHttp) {
         const proxyPath = `/api/metadata/poster-proxy?url=${encodeURIComponent(primaryHttp)}`;
         add(isNative && remoteBackend ? `${remoteBackend}${proxyPath}` : proxyPath);

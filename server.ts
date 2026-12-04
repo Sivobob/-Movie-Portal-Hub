@@ -24,6 +24,7 @@ import {
   markServerFirestoreQuotaExhausted,
 } from './src/server/firestoreQuotaFlag.ts';
 import { hasPlayableContent, normalizeSeriesSeasons } from './src/utils/seriesCompleteness.ts';
+import { dedupeMoviesCatalog, isJunkCatalogRecord } from './src/utils/catalogDedupe.ts';
 
 function checkBinaryAvailable(bin: string): boolean {
   try {
@@ -137,6 +138,11 @@ app.get('/api/debug-env', (req, res) => {
     ffmpegAvailable: FFMPEG_AVAILABLE,
     ffprobeAvailable: FFPROBE_AVAILABLE,
   });
+});
+
+// Direct APK download route - redirect to official GitHub release download
+app.get('/downloads/MovieBox-v2.5.0.apk', (_req, res) => {
+  res.redirect(302, 'https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk');
 });
 
 // Direct Apple iOS WebClip Configuration Profile download (all iPhones & iOS versions)
@@ -349,21 +355,22 @@ app.get('/api/movies/catalog', (_req, res) => {
       if (fs.existsSync(p)) {
         const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
         const filtered = Array.isArray(parsed)
-          ? parsed
-              .map((m: any) => normalizeSeriesSeasons(m))
-              .filter(
-                (m: any) =>
-                  m &&
-                  m.id &&
-                  m.title &&
-                  m.title !== 'undefined' &&
-                  m.published !== false &&
-                  hasPlayableContent(m) &&
-                  !isServerMovieDeleted(m.id, m.title)
-              )
-              .map((m: any) =>
-                Number(m.releaseYear) > currentYear ? { ...m, releaseYear: currentYear } : m
-              )
+          ? dedupeMoviesCatalog(
+              parsed
+                .map((m: any) => normalizeSeriesSeasons(m))
+                .filter(
+                  (m: any) =>
+                    m &&
+                    m.id &&
+                    m.published !== false &&
+                    !isJunkCatalogRecord(m) &&
+                    hasPlayableContent(m) &&
+                    !isServerMovieDeleted(m.id, m.title)
+                )
+                .map((m: any) =>
+                  Number(m.releaseYear) > currentYear ? { ...m, releaseYear: currentYear } : m
+                )
+            )
           : [];
         res.setHeader('Content-Type', 'application/json');
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -398,13 +405,16 @@ app.get('/api/movies/catalog-meta', (_req, res) => {
           try {
             const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
             count = Array.isArray(parsed)
-              ? parsed.filter(
-                  (m: any) =>
-                    m &&
-                    m.id &&
-                    m.published !== false &&
-                    hasPlayableContent(m) &&
-                    !isServerMovieDeleted(m.id, m.title)
+              ? dedupeMoviesCatalog(
+                  parsed.filter(
+                    (m: any) =>
+                      m &&
+                      m.id &&
+                      m.published !== false &&
+                      !isJunkCatalogRecord(m) &&
+                      hasPlayableContent(m) &&
+                      !isServerMovieDeleted(m.id, m.title)
+                  )
                 ).length
               : 0;
           } catch {}

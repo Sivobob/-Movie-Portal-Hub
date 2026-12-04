@@ -1,4 +1,5 @@
 import { isHollywoodPrintText } from './qualityBadge.ts';
+import { stripChannelPrefixesForTitle } from './catalogDedupe.ts';
 
 export interface ParsedTelegramMovieMeta {
   rawFileName: string;
@@ -29,7 +30,7 @@ export interface AutoMatchedCandidateSummary {
 }
 
 const RELEASE_CUTOFF_RE =
-  /\b(?:360p|480p|540p|720p|1080p|2160p|4k|uhd|fhd|hdrip|hd[\s._-]*cam|hdcam|hdts(?:[\s._-]*rip)?|hdtc(?:[\s._-]*rip)?|ts[\s._-]*rip|tsrip|tc[\s._-]*rip|tcrip|v\d+[\s._-]*hdtc|tc|hq[\s._-]*rip|hqrip|prehd|pre[\s._-]*hd|s[\s._-]*print|sprint|1xbet|telesync|telecine|predvd|camrip|cam|dvdscr|dvdrip|holl[\s._-]*print(?:ed)?|hollywood[\s._-]*print(?:ed)?|hall[\s._-]*print|cinevood|cinevoo|cinewood|cinvood|ds4k|chaupal|kableone|uplay|moviezpaid|missproviderbot|providerbotz?|ipapkornbot\d*|skymovies?hd|skymovi|extraflix|4khdhub|eonmovies|hsubs?|web[\s._-]*dl|webdl|web[\s._-]*rip|webrip|bluray|bdrip|brrip|x264|x265|h[\s._-]*264|h[\s._-]*265|hevc|avc|av1|10bit|8bit|hi10p|aac|aac2|aac5|ac3|eac3|dd5[\s._-]*1|ddp5[\s._-]*1|dd2[\s._-]*0|dts|atmos|truehd|esub|esubs|msub|msubs|hc[\s._-]*sub|hc[\s._-]*esub|dual[\s._-]*audio|multi[\s._-]*audio|full[\s._-]+(?:hindi|dubbed|hd|movie)|hindi[\s._-]*dubbed|org[\s._-]*hindi|original[\s._-]*hindi|uncut|unrated|extended|remastered|imax|nf|amzn|dsnp|kone|sliv|hotstar|zee5|jiocinema|sonyliv|mxplayer|voot|moviesmod|vegamovies|filmyzilla|filmy4wap|hdhub4u|katmoviehd|mkvcinemas|bolly4u|bollyflix|dotmovies|hdmovie2|movies4u|pagalworld|worldfree4u|khatrimaza|yify|rarbg|psa|flux|ntb|evo|syncopy|watch[\s._-]+online|free[\s._-]+download|download[\s._-]+now)\b/i;
+  /\b(?:360p|480p|540p|576p|720p|1080p|2160p|4k|uhd|fhd|hdrip|hd[\s._-]*cam|hdcam|hdts(?:[\s._-]*rip)?|hdtc(?:[\s._-]*rip)?|ts[\s._-]*rip|tsrip|tc[\s._-]*rip|tcrip|v\d+[\s._-]*hdtc|tc|hq[\s._-]*rip|hqrip|prehd|pre[\s._-]*hd|predvd(?:rip)?|s[\s._-]*print|sprint|1xbet|telesync|telecine|predvd|camrip|cam|dvdscr|dvdrip|holl[\s._-]*print(?:ed)?|hollywood[\s._-]*print(?:ed)?|hall[\s._-]*print|cinevood|cinevoo|cinewood|cinvood|ds4k|chaupal|kableone|uplay|jiotv|moviezpaid|missproviderbot|providerbotz?|ipapkornbot\d*|skymovies?hd|skymovi|extraflix|4khdhub|eonmovies|hsubs?|web[\s._-]*dl|webdl|web[\s._-]*rip|webrip|bluray|bdrip|brrip|x264|x265|h[\s._-]*264|h[\s._-]*265|hevc|avc|av1|10bit|8bit|hi10p|aac|aac2|aac5|ac3|eac3|dd5[\s._-]*1|ddp5[\s._-]*1|dd2[\s._-]*0|dts|atmos|truehd|esub|esubs|msub|msubs|hc[\s._-]*sub|hc[\s._-]*esub|dual[\s._-]*audio|multi[\s._-]*audio|full[\s._-]+(?:hindi|dubbed|hd|movie)|hindi[\s._-]*dubbed|org[\s._-]*hindi|original[\s._-]*hindi|uncut|unrated|extended|remastered|imax|nf|amzn|dsnp|kone|sliv|hotstar|zee5|jiocinema|sonyliv|mxplayer|voot|moviesmod|vegamovies|filmyzilla|filmy4wap|hdhub4u|katmoviehd|mkvcinemas|bolly4u|bollyflix|dotmovies|hdmovie2|movies4u|pagalworld|worldfree4u|khatrimaza|toonworld4all|deadtoons|raretoons|tamilblasters|streamershub|enterr10\s+bangla|yify|rarbg|psa|flux|ntb|evo|syncopy|watch[\s._-]+online|free[\s._-]+download|download[\s._-]+now)\b/i;
 
 const SERIES_EP_RE =
   /(?:^|[\s._\-\[(])(?:S\d{1,2}[\s._-]*E\d{1,4}|S\d{1,2}|Season[\s._-]*\d{1,2}(?:[\s._-]*(?:Ep|Episode)[\s._-]*\d{1,4})?|Episodes?[\s._-]*['’`,]*\s*[:\-–—=|]?\s*\d{1,4}|Epi?(?:sodes?)?\.?[\s._(-]*\d{1,4}|E0*\d{1,3}(?:[\s._-]*[-–—][\s._-]*E?0*\d{1,3})?|\d{1,2}x\d{1,4})(?:$|[\s._\-\])])|(?<=[^\r\n\s][ \t._\-|(\[]+)Session[ \t._-]*\d{1,2}(?=$|[\r\n \t._\-\]|)])|(?:^|[\s._\-\[(])Session[ \t]*['’`,]*[ \t]*[:\-–—=|][ \t]*\d{1,2}(?=$|[\r\n \t._\-\]|)])/i;
@@ -125,17 +126,21 @@ export function cleanSingleTitleLine(rawLine: string): {
   year: number | null;
   hasExplicitLabel: boolean;
 } {
-  let text = stripTechnicalNoise(stripFileExtension(splitGluedReleaseTokens(String(rawLine || '').trim())));
+  let preClean = String(rawLine || '').trim();
+  preClean = preClean.replace(/https?:\/\/\S+/gi, ' ').replace(/t\.me\/\S+/gi, ' ');
+  // Strip @channel mentions before decorative emoji stripping so "@Highway100Bittu🇮🇳Title" never glues username to title
+  preClean = preClean.replace(/@[a-zA-Z0-9_]{2,}(?=[\s._\-.:|\])]|[^\x00-\x7F]|$)/g, ' ');
+  let text = stripTechnicalNoise(stripFileExtension(splitGluedReleaseTokens(preClean)));
   text = stripDecorativeSymbols(text);
 
   text = text.replace(/https?:\/\/\S+/gi, ' ');
   text = text.replace(/t\.me\/\S+/gi, ' ');
   text = text.replace(
-    /\[[^\]]*(?:@|~|tg\b|join|channel|club|media|movies|entertainment|bobfiles|cinehub|moviezpaid|moviezxstreamz|filmy|extra|vegamovies|hdhub4u|mkvcinemas|katmovie|bolly4u|bollyflix|provider|bot)[^\]]*\]/gi,
+    /[\[(][^\]\)]*(?:@|~|tg\b|join|channel|club|media|movies|entertainment|bobfiles|cinehub|moviezpaid|moviezxstreamz|filmy|extra|vegamovies|hdhub4u|mkvcinemas|katmovie|bolly4u|bollyflix|toonworld4all|deadtoons|raretoons|boimovies|streamershub|bullmovieess|provider|bot)[^\]\)]*[\])]/gi,
     ' '
   );
   text = text.replace(/@[a-zA-Z0-9]+(?:_(?:ofmovies?|movies?|bot|official|channel|provider|hub|club|hd|vip|4u|world|flix|media|files|tv|pro|com|in))?(?=[_\s\-.:|\]\)]|$)/gi, ' ');
-  text = text.replace(/@[a-zA-Z0-9]{2,}(?=[_\s\-.:|\]\)]|$)/g, ' ');
+  text = text.replace(/@[a-zA-Z0-9_]{2,}(?=[_\s\-.:|\]\)]|$)/g, ' ');
   text = text.replace(/(?:^|\s)#[^\s]+/g, ' ');
   text = text.replace(/\b(?:moviezpaid(?:moviezpaid)?|missproviderbot|providerbotz?|ipapkornbot\d*)\b/gi, ' ');
   text = text.replace(/\b\d+(?:\.\d+)?\s*(?:gb|mb|kb)\b/gi, ' ');
@@ -159,19 +164,20 @@ export function cleanSingleTitleLine(rawLine: string): {
       )
       .replace(/^(?:tg\s*[~:|\-–—]+\s*(?:cinehub\s+media|moviesclubxyz\d*|bobfiles|providerbotz?)?\s*)/i, '')
       .replace(
-        /^(?:tg|dvdwoall|m4uhd|kmmovies|moviesmod|vegamovies|hdhub4u|rd|themoviesboss|cinehub\s+media|bobfiles|dm\s+entertainment|7hitmovies(?:\s+lifestyle)?)\s*[:\-–—~|]+\s*/i,
+        /^(?:tg|dvdwoall|m4uhd|kmmovies|moviesmod|vegamovies|hdhub4u|rd|themoviesboss|cinehub\s+media|bobfiles|dm\s+entertainment|7hitmovies(?:\s+lifestyle)?|toonworld4all|deadtoons|raretoons|enterr10\s+bangla)\s*[:\-–—~|\s]+/i,
         ''
       )
       .replace(
-        /^(?:www\s+)?(?:1tamilmv|extramovies|filmy4cab|filmycab|filmyzilla|filmy4wap|filmymeet|filmywap|moviezxstreamz|fhd\s*movies|hdhub4u|4khdhub|moviesmod|vegamovies|katmoviehd|mkvcinemas|bolly4u|bollyflix|dotmovies|skymovieshd|extraflix|worldfree4u|khatrimaza|movies4u|hdmovie2|ssrmovies|uhdmovies|9xmovies|jalshamoviez|pagalmovies|tamilrockers|isaimini|moviesda|kuttymovies|desiremovies|9xflix|mlwbd|hdfriday|foujimovies|southfreak|coolmoviez|mp4moviez|pagalworld|moviesverse|allmovieshub)(?:\s+(?:com|in|net|org|xyz|pro|shop|live|vip|cc|to|me|info|site|club|co|uk|tv|ws|nl|rodeo|pw))?\b[\s\-–—:~|]*/i,
+        /^(?:www\s+)?(?:1tamilmv|extramovies|filmy4cab|filmycab|filmyzilla|filmy4wap|filmymeet|filmywap|moviezxstreamz|fhd\s*movies|hdhub4u|4khdhub|moviesmod|vegamovies|katmoviehd|mkvcinemas|bolly4u|bollyflix|dotmovies|skymovieshd|extraflix|worldfree4u|khatrimaza|movies4u|hdmovie2|ssrmovies|uhdmovies|9xmovies|jalshamoviez|pagalmovies|tamilrockers|tamilblasters|isaimini|moviesda|kuttymovies|desiremovies|9xflix|mlwbd|hdfriday|foujimovies|southfreak|coolmoviez|mp4moviez|pagalworld|moviesverse|allmovieshub|toonworld4all)(?:\s+(?:com|in|net|org|xyz|pro|shop|live|vip|cc|to|me|info|site|club|co|uk|tv|ws|nl|rodeo|pw|bond|art))?\b[\s\-–—:~|]*/i,
         ''
       )
       .replace(
-        /^(?:themoviesboss|cinehub\s+media|moviesclubxyz\d*|bobfiles|dm\s+entertainment|entertainment)\s+(?=[a-z0-9])/i,
+        /^(?:themoviesboss|cinehub\s+media|moviesclubxyz\d*|bobfiles|dm\s+entertainment|entertainment|streamershub|villa\s+original)\s+(?=[a-z0-9])/i,
         ''
       )
       .replace(/^[\s\-–—:~|]+/, '')
       .trim();
+    text = stripChannelPrefixesForTitle(text);
     if (text === before) break;
   }
 
@@ -197,19 +203,31 @@ export function cleanSingleTitleLine(rawLine: string): {
   const maxValidYear = new Date().getFullYear();
   let detectedYear: number | null = null;
 
-  // 1. Prefer explicitly bracketed release year e.g. (2024) or [2024]
-  const bracketYears = Array.from(text.matchAll(/[\[(]\s*((?:19|20)\d{2})\s*[\])]/g));
-  for (const m of bracketYears) {
-    const yr = parseInt(m[1], 10);
+  // 0. Handle alternate title + year inside parens e.g. "Keertiman (Ghilli 2004)" -> "Keertiman (Ghilli)"
+  const altYearParen = text.match(/^(.*?)\(([^()]{2,40}?)\s+((?:19|20)\d{2})\s*\)/);
+  if (altYearParen) {
+    const yr = parseInt(altYearParen[3], 10);
     if (yr >= 1940 && yr <= maxValidYear) {
       detectedYear = yr;
-      const idx = m.index ?? -1;
-      if (idx > 1) {
-        text = text.slice(0, idx).trim();
-      } else if (idx >= 0) {
-        text = `${text.slice(0, idx)} ${text.slice(idx + m[0].length)}`.trim();
+      text = `${altYearParen[1].trim()} (${altYearParen[2].trim()})`.trim();
+    }
+  }
+
+  // 1. Prefer explicitly bracketed release year e.g. (2024) or [2024]
+  if (!detectedYear) {
+    const bracketYears = Array.from(text.matchAll(/[\[(]\s*((?:19|20)\d{2})\s*[\])]/g));
+    for (const m of bracketYears) {
+      const yr = parseInt(m[1], 10);
+      if (yr >= 1940 && yr <= maxValidYear) {
+        detectedYear = yr;
+        const idx = m.index ?? -1;
+        if (idx > 1) {
+          text = text.slice(0, idx).trim();
+        } else if (idx >= 0) {
+          text = `${text.slice(0, idx)} ${text.slice(idx + m[0].length)}`.trim();
+        }
+        break;
       }
-      break;
     }
   }
 
@@ -254,13 +272,15 @@ export function cleanSingleTitleLine(rawLine: string): {
       /\b(?:full\s+movie|hindi\s+movie|south\s+movie|english\s+movie|new\s+movie|bollywood\s+movie|hollywood\s+movie|bollywood|hollywood|web\s+series|complete\s+series|complete\s+season|all\s+episodes|watch\s+online|free\s+download|download\s+now)\b/gi,
       ' '
     )
+    .replace(/\s*[\[(]\s*(?:(?:19|20)?\d{0,2}|[0-9-]+)?\s*$/, '')
     .replace(/^[\s!#*~=–—\-:;,./\\"{}]+|[\s!#*~=–—\-:;,./\\"{}]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
   if (text.split(/\s+/).length >= 3) {
-    text = text.replace(/\s+(?:480|720|1080|2160)$/i, '').trim();
+    text = text.replace(/\s+(?:480|576|720|1080|2160)$/i, '').trim();
   }
+  text = stripChannelPrefixesForTitle(text);
 
   return { title: text, year: detectedYear, hasExplicitLabel };
 }
@@ -458,10 +478,16 @@ export function normalizeTitleKey(title: string): string {
 }
 
 export function looksGenericTelegramName(name: string): boolean {
-  const clean = normalizeTitleKey(name);
+  const raw = String(name || '').trim();
+  if (!raw) return true;
+  if (/^[0-9a-f]{24,64}$/i.test(raw)) return true;
+  if (/MoviezPaid/i.test(raw) || /^[A-Za-z0-9+/=_-]{16,}MoviezPaid/i.test(raw)) return true;
+  if (/^(?:combined[\s_]+episodes|runningmovieshd|telegram\s+official|uncut\s+\d+p|ttyy|hhg)$/i.test(raw)) return true;
+  const clean = normalizeTitleKey(raw);
   if (!clean || clean.length < 2) return true;
   if (/^\d{1,2}$/.test(clean)) return true;
   if (/^100\d{5,}$/.test(clean)) return true;
+  if (/^[0-9a-f]{24,64}$/i.test(clean.replace(/\s+/g, ''))) return true;
   if (ONLY_LANG_QUALITY_TOKENS_RE.test(clean)) return true;
   if (clean === 'session') return true;
   return /^(?:vid|video|img|document|doc|file|movie|telegram|tg|episode|episodes|season|msg|mp4|mkv|avi|webm|mime|type|year|title|name|unknown|untitled)\s*\d*$/i.test(

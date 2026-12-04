@@ -17,7 +17,7 @@ const downloadCastRouter = Router();
 // In-memory cache for latest GitHub release APK
 let cachedApkInfo = {
   url: 'https://github.com/Sivobob/-Movie-Portal-Hub/releases/latest/download/Movie-Portal.apk',
-  version: '3.5.326',
+  version: '3.5.366',
   fileName: 'Movie-Portal.apk',
   lastChecked: 0,
 };
@@ -204,8 +204,15 @@ async function updateServerInstallStats(opts: {
 }
 
 // Route 1: Official Android APK Dynamic Download Endpoint
-// Redirects Chrome & mobile browsers directly to high-speed GitHub release CDN
+// Serves local APK directly or redirects to high-speed CDN
 downloadCastRouter.get('/download/apk', async (_req: Request, res: Response) => {
+  const localApkPath = path.resolve(process.cwd(), 'public/downloads/MovieBox-v2.5.0.apk');
+  if (fs.existsSync(localApkPath)) {
+    console.log(`[Download Router] Serving local APK: ${localApkPath}`);
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    return res.download(localApkPath, 'MovieBox-v2.5.0.apk');
+  }
+
   const latest = await fetchLatestGitHubApk();
   console.log(`[Download Router] User downloading APK: ${latest.url}`);
 

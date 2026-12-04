@@ -36,11 +36,7 @@ const MovieCard = memo(({
           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
         />
 
-        {qualityBadge && (
-          <div className="absolute top-2 right-2 bg-black/85 border border-white/20 text-white text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider shadow z-10">
-            {qualityBadge}
-          </div>
-        )}
+
       </div>
 
       <div className="mt-1.5 px-0.5 min-w-0">

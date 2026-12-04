@@ -13,6 +13,7 @@ import {
   LIVE_BACKEND_URL,
 } from '../utils/apiConfig';
 import { hasPlayableContent, normalizeSeriesSeasons } from '../utils/seriesCompleteness';
+import { dedupeMoviesCatalog, isJunkCatalogRecord } from '../utils/catalogDedupe';
 
 export interface MovieData {
   id: string;
@@ -347,17 +348,20 @@ export async function getCatalogFromIdb(): Promise<MovieData[]> {
           if (Array.isArray(val)) {
             resolve(
               sortMoviesList(
-                val
-                  .map((m: any) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
-                  .filter(
-                    (m: any) =>
-                      m &&
-                      m.id &&
-                      m.published !== false &&
-                      hasPlayableContent(m) &&
-                      !isBeforeCatalogWipe(m) &&
-                      !isMovieDeleted(m.id, m.title, m.originalTitle)
-                  )
+                dedupeMoviesCatalog(
+                  val
+                    .filter(
+                      (m: any) =>
+                        m &&
+                        m.id &&
+                        m.published !== false &&
+                        !isJunkCatalogRecord(m) &&
+                        hasPlayableContent(m) &&
+                        !isBeforeCatalogWipe(m) &&
+                        !isMovieDeleted(m.id, m.title, m.originalTitle)
+                    )
+                    .map((m: any) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
+                )
               )
             );
           } else {
@@ -403,17 +407,20 @@ export interface SeedCatalogFetchResult {
 }
 
 function filterAndNormalizeCatalogItems(data: any[]): MovieData[] {
-  return data
-    .map((m: any) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
-    .filter(
-      (m: any) =>
-        m &&
-        m.id &&
-        m.published !== false &&
-        hasPlayableContent(m) &&
-        !isBeforeCatalogWipe(m) &&
-        !isMovieDeleted(m.id, m.title, m.originalTitle)
-    );
+  return dedupeMoviesCatalog(
+    data
+      .filter(
+        (m: any) =>
+          m &&
+          m.id &&
+          m.published !== false &&
+          !isJunkCatalogRecord(m) &&
+          hasPlayableContent(m) &&
+          !isBeforeCatalogWipe(m) &&
+          !isMovieDeleted(m.id, m.title, m.originalTitle)
+      )
+      .map((m: any) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
+  );
 }
 
 export async function fetchRemoteSeedCatalogResult(): Promise<SeedCatalogFetchResult> {
@@ -589,8 +596,13 @@ export async function fetchMergedMoviesCatalog(): Promise<MovieData[]> {
     );
 
   const sorted = sortMoviesList<MovieData>(
-    Array.from(merged.values()).filter(
-      (m) => !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)
+    dedupeMoviesCatalog(
+      Array.from(merged.values()).filter(
+        (m) =>
+          !isJunkCatalogRecord(m) &&
+          !isBeforeCatalogWipe(m) &&
+          !isMovieDeleted(m.id, m.title, m.originalTitle)
+      )
     )
   );
   if (sorted.length > 0) {
@@ -1046,8 +1058,13 @@ export function getLocalMovies(): MovieData[] {
     });
 
     const combined = sortMoviesList(
-      Array.from(map.values()).filter(
-        (m) => !isBeforeCatalogWipe(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)
+      dedupeMoviesCatalog(
+        Array.from(map.values()).filter(
+          (m) =>
+            !isJunkCatalogRecord(m) &&
+            !isBeforeCatalogWipe(m) &&
+            !isMovieDeleted(m.id, m.title, m.originalTitle)
+        )
       )
     );
     try {

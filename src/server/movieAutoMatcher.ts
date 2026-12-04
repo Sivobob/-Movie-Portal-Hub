@@ -17,6 +17,94 @@ import {
 export type { ParsedTelegramMovieMeta, AutoMatchedCandidateSummary };
 export { parseTelegramMovieMeta, looksGenericTelegramName };
 
+const posterReachableCache = new Map<string, boolean>();
+
+export async function isReachableImageUrl(url?: string | null): Promise<boolean> {
+  const s = String(url || '').trim();
+  if (!s || s === 'N/A' || !/^https?:\/\//i.test(s)) return false;
+  if (posterReachableCache.has(s)) return posterReachableCache.get(s)!;
+  try {
+    let ok = false;
+    const resp = await fetch(s, {
+      method: 'HEAD',
+      headers: {
+        'User-Agent': 'MoviePortalHub/3.5 (https://github.com/Sivobob/-Movie-Portal-Hub)',
+      },
+      signal: AbortSignal.timeout(4500),
+    }).catch(() => null);
+    if (resp && resp.ok) {
+      const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+      ok = !ct || ct.startsWith('image/');
+    } else if (!resp || resp.status === 405 || resp.status === 403) {
+      const getResp = await fetch(s, {
+        method: 'GET',
+        headers: {
+          Range: 'bytes=0-128',
+          'User-Agent': 'MoviePortalHub/3.5 (https://github.com/Sivobob/-Movie-Portal-Hub)',
+        },
+        signal: AbortSignal.timeout(4500),
+      }).catch(() => null);
+      if (getResp && (getResp.ok || getResp.status === 206)) {
+        const ct = String(getResp.headers.get('content-type') || '').toLowerCase();
+        ok = !ct || ct.startsWith('image/');
+      }
+    }
+    if (posterReachableCache.size > 2000) posterReachableCache.clear();
+    posterReachableCache.set(s, ok);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function searchItunesPoster(
+  queryTitle: string,
+  parsedYear?: number | null,
+  isSeries = false
+): Promise<{ posterUrl: string; releaseYear: number } | null> {
+  const q = String(queryTitle || '').trim();
+  if (!q || q.length < 2) return null;
+  try {
+    const media = isSeries ? 'tvShow' : 'movie';
+    const resp = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=${media}&limit=6`,
+      { signal: AbortSignal.timeout(4500) }
+    );
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const list: any[] = Array.isArray(data?.results) ? data.results : [];
+    if (list.length === 0) return null;
+
+    let best: { item: any; score: number } | null = null;
+    for (const item of list) {
+      const title = String(item?.trackName || item?.collectionName || '').trim();
+      const art = String(item?.artworkUrl100 || item?.artworkUrl60 || '').trim();
+      if (!title || !art) continue;
+      const sim = getTitleSimilarityScore(title, q);
+      if (sim < 40) continue;
+      const itemYear = parseInt(String(item?.releaseDate || '').slice(0, 4), 10) || 0;
+      let yScore = 0;
+      if (parsedYear && itemYear) {
+        const diff = Math.abs(itemYear - parsedYear);
+        if (diff === 0) yScore = 30;
+        else if (diff === 1) yScore = 15;
+        else if (diff > 3) yScore = -30;
+      }
+      const total = sim + yScore;
+      if (total >= 45 && (!best || total > best.score)) {
+        best = { item, score: total };
+      }
+    }
+    if (!best) return null;
+    const hiRes = String(best.item.artworkUrl100 || best.item.artworkUrl60)
+      .replace(/\/\d+x\d+bb\.(jpg|png|webp)$/i, '/1000x1000bb.jpg');
+    const yr = parseInt(String(best.item?.releaseDate || '').slice(0, 4), 10) || parsedYear || 0;
+    return { posterUrl: hiRes, releaseYear: yr };
+  } catch {
+    return null;
+  }
+}
+
 export interface AutoMatchedMovieDraft {
   draftId: string;
   channelId: string;
@@ -288,29 +376,55 @@ export async function resolveBestImdbMatch(
   }
 
   if (!winner || winner.score < 25) {
-    // Fallback to TVMaze for series / animated / web shows missing from IMDb
-    const tvHit = await tryTvMazeWithFallbacks(parsed.cleanTitle || '', parsed.year);
-    if (tvHit?.posterUrl) {
-      return {
-        imdbId: '',
-        title: parsed.cleanTitle || tvHit.title,
-        originalTitle: tvHit.title || parsed.cleanTitle,
-        releaseYear: tvHit.releaseYear || fallbackYear,
-        posterUrl: tvHit.posterUrl,
-        backdropUrl: tvHit.backdropUrl,
-        genre: tvHit.genre,
-        description: tvHit.description,
-        director: '',
-        cast: '',
-        runtime: '',
-        language: parsed.languageHint || 'Hindi',
-        rating: tvHit.rating,
-        originalCategory: parsed.isSeriesEpisode ? 'Web Series' : 'Hollywood Movie',
-        matchConfidence: 'medium',
-        confidenceScore: 72,
-        matchReason: 'Matched HD poster via TVMaze',
-        alternateMatches,
-      };
+    // Fallback to TVMaze ONLY for series / animated / web shows missing from IMDb
+    if (parsed.isSeriesEpisode) {
+      const tvHit = await tryTvMazeWithFallbacks(parsed.cleanTitle || '', parsed.year);
+      if (tvHit?.posterUrl) {
+        return {
+          imdbId: '',
+          title: parsed.cleanTitle || tvHit.title,
+          originalTitle: tvHit.title || parsed.cleanTitle,
+          releaseYear: tvHit.releaseYear || fallbackYear,
+          posterUrl: tvHit.posterUrl,
+          backdropUrl: tvHit.backdropUrl,
+          genre: tvHit.genre,
+          description: tvHit.description,
+          director: '',
+          cast: '',
+          runtime: '',
+          language: parsed.languageHint || 'Hindi',
+          rating: tvHit.rating,
+          originalCategory: 'Web Series',
+          matchConfidence: 'medium',
+          confidenceScore: 72,
+          matchReason: 'Matched HD poster via TVMaze',
+          alternateMatches,
+        };
+      }
+    } else if (parsed.cleanTitle) {
+      const itunesHit = await searchItunesPoster(parsed.cleanTitle, parsed.year, false);
+      if (itunesHit?.posterUrl && (await isReachableImageUrl(itunesHit.posterUrl))) {
+        return {
+          imdbId: '',
+          title: parsed.cleanTitle,
+          originalTitle: parsed.cleanTitle,
+          releaseYear: itunesHit.releaseYear || fallbackYear,
+          posterUrl: itunesHit.posterUrl,
+          backdropUrl: itunesHit.posterUrl,
+          genre: 'Action',
+          description: '',
+          director: '',
+          cast: '',
+          runtime: '',
+          language: parsed.languageHint || 'Hindi',
+          rating: 7.8,
+          originalCategory: 'Hollywood Movie',
+          matchConfidence: 'medium',
+          confidenceScore: 70,
+          matchReason: 'Matched HD poster via iTunes Store',
+          alternateMatches,
+        };
+      }
     }
 
     return {
@@ -345,10 +459,29 @@ export async function resolveBestImdbMatch(
     winner.cand.posterUrl ||
     '';
 
+  // Reject dead 404 Amazon/IMDb URLs so Wikipedia/iTunes/Telegram fallbacks can supply a working poster
+  if (bestPoster && !(await isReachableImageUrl(bestPoster))) {
+    const rawFallback = d?.posterUrl || winner.cand.posterUrl || '';
+    if (rawFallback !== bestPoster && (await isReachableImageUrl(rawFallback))) {
+      bestPoster = rawFallback;
+    } else {
+      bestPoster = '';
+    }
+  }
+
   if (!bestPoster && parsed.cleanTitle) {
-    const tvHit = await tryTvMazeWithFallbacks(parsed.cleanTitle, parsed.year);
-    if (tvHit?.posterUrl) {
-      bestPoster = tvHit.posterUrl;
+    const queryTitle = d?.title || winner.cand.title || parsed.cleanTitle;
+    if (parsed.isSeriesEpisode) {
+      const tvHit = await tryTvMazeWithFallbacks(queryTitle, parsed.year);
+      if (tvHit?.posterUrl) {
+        bestPoster = tvHit.posterUrl;
+      }
+    }
+    if (!bestPoster) {
+      const itunesHit = await searchItunesPoster(queryTitle, Number(d?.releaseYear || parsed.year) || null, parsed.isSeriesEpisode);
+      if (itunesHit?.posterUrl && (await isReachableImageUrl(itunesHit.posterUrl))) {
+        bestPoster = itunesHit.posterUrl;
+      }
     }
   }
   const bestBackdrop =

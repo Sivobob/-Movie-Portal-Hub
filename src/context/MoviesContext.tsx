@@ -27,6 +27,7 @@ import {
 import { normalizeMoviePosters } from '../utils/posterUrl';
 import { buildApiUrl, probeWorkingBackendUrl } from '../utils/apiConfig';
 import { hasPlayableContent, isMovieRecordSeries, normalizeSeriesSeasons } from '../utils/seriesCompleteness';
+import { dedupeMoviesCatalog, isJunkCatalogRecord } from '../utils/catalogDedupe';
 
 interface MoviesContextValue {
   movies: MovieData[];
@@ -57,6 +58,7 @@ function isCatalogItemEligible(m: any): boolean {
     m &&
       m.id &&
       m.published !== false &&
+      !isJunkCatalogRecord(m) &&
       hasPlayableContent(m) &&
       !isBeforeCatalogWipe(m) &&
       !isMovieDeleted(m.id, m.title, m.originalTitle)
@@ -231,22 +233,28 @@ export function MoviesProvider({ children }: { children: React.ReactNode }) {
   const mergeMoviesIntoState = useCallback((rawList: MovieData[], preferIncoming: boolean) => {
     if (!isMountedRef.current || !Array.isArray(rawList) || rawList.length === 0) return;
     const normalized = sortMoviesList<MovieData>(
-      rawList
-        .map((m) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
-        .filter((m: any) => isCatalogItemEligible(m))
+      dedupeMoviesCatalog(
+        rawList
+          .filter((m: any) => isCatalogItemEligible(m))
+          .map((m) => normalizeSeriesSeasons(normalizeMoviePosters(m) as MovieData))
+      )
     );
 
     setMovies((prev) => {
       const prevSig = buildCatalogSignature(prev);
       const map = new Map<string, MovieData>();
       prev
-        .filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
+        .filter((m) => !isJunkCatalogRecord(m) && !isMovieDeleted(m.id, m.title, m.originalTitle))
         .forEach((m) => map.set(m.id, m));
       normalized.forEach((m) => {
         map.set(m.id, mergeMovieRecord(map.get(m.id), m, preferIncoming));
       });
       const combined = sortMoviesList(
-        Array.from(map.values()).filter((m) => !isMovieDeleted(m.id, m.title, m.originalTitle))
+        dedupeMoviesCatalog(
+          Array.from(map.values()).filter(
+            (m) => !isJunkCatalogRecord(m) && !isMovieDeleted(m.id, m.title, m.originalTitle)
+          )
+        )
       );
       if (buildCatalogSignature(combined) === prevSig) {
         return prev;
