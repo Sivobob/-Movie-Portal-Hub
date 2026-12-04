@@ -789,6 +789,13 @@ public class MainActivity extends BridgeActivity {
                 settings.setBuiltInZoomControls(false);
                 settings.setDisplayZoomControls(false);
                 settings.setTextZoom(100);
+                settings.setRenderPriority(WebSettings.RenderPriority.HIGH);
+                webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                webView.setVerticalScrollBarEnabled(false);
+                webView.setHorizontalScrollBarEnabled(false);
+                try {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+                } catch (Exception ignored) {}
 
                 webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
                     @Override
@@ -2053,18 +2060,18 @@ public class MainActivity extends BridgeActivity {
 
         boolean lowRam = isLowRamDeviceCompat();
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(30000)
+            .setConnectTimeoutMs(25000)
             .setReadTimeoutMs(90000)
             .setAllowCrossProtocolRedirects(true)
             .setKeepPostFor302Redirects(true)
-            .setUserAgent("MoviePortal/3.5.326 AndroidExoPlayer");
+            .setUserAgent("MoviePortal/3.5 AndroidExoPlayer");
 
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                lowRam ? 20000 : 45000,
-                lowRam ? 90000 : 180000,
-                1500,
-                lowRam ? 3500 : 5000
+                lowRam ? 15000 : 35000,
+                lowRam ? 75000 : 150000,
+                750,
+                lowRam ? 1800 : 2500
             )
             .build();
 

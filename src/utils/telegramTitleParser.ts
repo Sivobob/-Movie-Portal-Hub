@@ -129,7 +129,7 @@ export function cleanSingleTitleLine(rawLine: string): {
   let preClean = String(rawLine || '').trim();
   preClean = preClean.replace(/https?:\/\/\S+/gi, ' ').replace(/t\.me\/\S+/gi, ' ');
   // Strip @channel mentions before decorative emoji stripping so "@Highway100Bittu🇮🇳Title" never glues username to title
-  preClean = preClean.replace(/@[a-zA-Z0-9_]{2,}(?=[\s._\-.:|\])]|[^\x00-\x7F]|$)/g, ' ');
+  preClean = preClean.replace(/@[a-zA-Z0-9]+(?:_[a-zA-Z0-9]{1,16})?(?=[^\x00-\x7F])/g, ' ');
   let text = stripTechnicalNoise(stripFileExtension(splitGluedReleaseTokens(preClean)));
   text = stripDecorativeSymbols(text);
 
@@ -139,8 +139,12 @@ export function cleanSingleTitleLine(rawLine: string): {
     /[\[(][^\]\)]*(?:@|~|tg\b|join|channel|club|media|movies|entertainment|bobfiles|cinehub|moviezpaid|moviezxstreamz|filmy|extra|vegamovies|hdhub4u|mkvcinemas|katmovie|bolly4u|bollyflix|toonworld4all|deadtoons|raretoons|boimovies|streamershub|bullmovieess|provider|bot)[^\]\)]*[\])]/gi,
     ' '
   );
-  text = text.replace(/@[a-zA-Z0-9]+(?:_(?:ofmovies?|movies?|bot|official|channel|provider|hub|club|hd|vip|4u|world|flix|media|files|tv|pro|com|in))?(?=[_\s\-.:|\]\)]|$)/gi, ' ');
-  text = text.replace(/@[a-zA-Z0-9_]{2,}(?=[_\s\-.:|\]\)]|$)/g, ' ');
+  text = text.replace(
+    /@[a-zA-Z0-9]+(?:_(?:ofmovies?|movies?|bot|official|channel|provider|hub|club|hd|vip|4u|world|flix|media|files|tv|pro|com|in|ocean|entertainment|india))?(?=[_\s\-.:|\]\)]|$)/gi,
+    ' '
+  );
+  text = text.replace(/@[a-zA-Z0-9]{2,}(?:_[a-zA-Z0-9]{2,18})?(?=[\s\-.:|\]\)]|$)/g, ' ');
+  text = text.replace(/@[a-zA-Z0-9]{2,}(?=_)/g, ' ');
   text = text.replace(/(?:^|\s)#[^\s]+/g, ' ');
   text = text.replace(/\b(?:moviezpaid(?:moviezpaid)?|missproviderbot|providerbotz?|ipapkornbot\d*)\b/gi, ' ');
   text = text.replace(/\b\d+(?:\.\d+)?\s*(?:gb|mb|kb)\b/gi, ' ');
@@ -181,9 +185,10 @@ export function cleanSingleTitleLine(rawLine: string): {
     if (text === before) break;
   }
 
-  // Strip leading list numbering (e.g. "1 Dr no 1 (1962)" -> "Dr no 1 (1962)") when followed by words and a 4-digit year
+  // Strip leading list numbering ONLY when formatted as "1. Movie", "01 - Movie", or echoed "1 Dr no 1 (1962)"
   if (/\b(?:19|20)\d{2}\b/.test(text)) {
-    text = text.replace(/^\d{1,2}\s+(?=[A-Za-z]{2,})/, '').trim();
+    text = text.replace(/^\d{1,2}\s*[.)\-–—:]\s+(?=[A-Za-z]{2,})/, '').trim();
+    text = text.replace(/^(\d{1,2})\s+(.{2,}?)\s+\1(?=\s|$)/, '$2').trim();
   }
 
   let hasExplicitLabel = false;
@@ -548,8 +553,18 @@ export function parseTelegramMovieMeta(
     if (im) explicitImdbId = im[1].toLowerCase();
   }
 
+  const combinedForClipCheck = `${safeFileName}\n${safeCaption}`;
+  const isMusicClip =
+    durationSec > 0 &&
+    durationSec < 600 &&
+    /(?:arijit\s+singh|alka\s+yagnik|udit\s+narayan|kumar\s+sanu|shreya\s+ghoshal|a\.?\s*r\.?\s*rahman|b\.?\s*praak|dj\s+snake|luis\s+fonsi|daddy\s+yankee|jeet\s+gannguli|amit\s+trivedi|pritam\b|mithoon\b|\bfeat\.?\b|\(from\s+[^)]+\)|\bfrom\s+[A-Z])/i.test(
+      combinedForClipCheck
+    );
   const isSampleOrClip =
-    /\b(?:sample|trailer|teaser|promo|intro[\s._-]*clip)\b/i.test(safeFileName) ||
+    /\b(?:sample|trailer|teaser|promo|intro[\s._-]*clip|match[\s._-]+highlights|\d+(?:st|nd|rd|th)[\s._-]+(?:t20i|odi|test)[\s._-]+highlights)\b/i.test(
+      combinedForClipCheck
+    ) ||
+    isMusicClip ||
     (durationSec > 0 && durationSec < 60 && sizeBytes > 0 && sizeBytes < 5 * 1024 * 1024);
 
   const captionLines = rawLines.filter((l) => {

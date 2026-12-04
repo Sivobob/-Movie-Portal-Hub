@@ -121,7 +121,8 @@ export type StreamPlaybackMode = 'direct' | 'remux' | 'transcode';
 export interface StreamBuildPlanInput {
   rawUrl: string;
   selectedQuality: string;
-  videoQualities?: Record<string, string>;
+  selectedServer?: number;
+  videoQualities?: Record<string, string | string[]>;
   recommendedMode: StreamPlaybackMode;
   explicitRecommendedMode?: StreamPlaybackMode;
   streamFallbackMode: StreamPlaybackMode;
@@ -144,6 +145,16 @@ export interface StreamBuildPlan {
   useHlsPipeline: boolean;
   qualityParam: '' | '1080p' | '720p' | '480p' | '360p';
   isTelegram: boolean;
+}
+
+function pickQualityServerUrl(rawVal: string | string[] | undefined, serverNum?: number): string {
+  if (Array.isArray(rawVal)) {
+    const clean = rawVal.map((v) => String(v || '').trim()).filter(Boolean);
+    if (clean.length === 0) return '';
+    const idx = serverNum && serverNum > 0 ? (serverNum - 1) % clean.length : 0;
+    return clean[idx] || clean[0];
+  }
+  return String(rawVal || '').trim();
 }
 
 /**
@@ -176,20 +187,31 @@ export function resolveAuthoritativePlaybackDuration(
  * - Selecting 360P/480P/720P without an explicit quality URL forces scaled server transcoding (HLS `.m3u8` with `&quality=360p` etc.)
  * - Selecting 1080P preserves fast `direct` playback if the primary stream is already `direct`-compatible and not already forced into `transcode`.
  * - Selecting an explicit quality URL still honors `remux`/`transcode` fallback or preflight recommendation so MKV/HEVC tiers never stall in raw `direct`.
+ * - Selected servers 1..4 route cleanly across HLS, Progressive MP4 Pipe, Safe Software Transcode, and High-Speed Remux/Direct.
  */
 export function resolveStreamBuildPlan(input: StreamBuildPlanInput): StreamBuildPlan {
   const trimmed = String(input.rawUrl || '').trim();
+  const serverNum = Number(input.selectedServer || 1) || 1;
   const qTier = String(input.selectedQuality || 'Auto').trim().toLowerCase();
   const isExplicitTier = qTier === '1080p' || qTier === '720p' || qTier === '480p' || qTier === '360p';
 
+  const vq = input.videoQualities || {};
   const rawExplicit = isExplicitTier
-    ? input.videoQualities?.[qTier] || input.videoQualities?.[input.selectedQuality] || ''
-    : '';
-  const trimmedExplicit = String(rawExplicit || '').trim();
-  const explicitUrl =
-    trimmedExplicit && trimmedExplicit.replace(/\/+$/, '') !== trimmed.replace(/\/+$/, '')
-      ? trimmedExplicit
-      : '';
+    ? vq[qTier] || vq[input.selectedQuality] || vq[qTier.toUpperCase()]
+    : undefined;
+  const trimmedExplicit = pickQualityServerUrl(rawExplicit, serverNum);
+  const normRaw = trimmed.replace(/\/+$/, '');
+  const normExp = trimmedExplicit.replace(/\/+$/, '');
+
+  const explicitUrl = trimmedExplicit && normExp !== normRaw ? trimmedExplicit : '';
+
+  // True if rawUrl itself IS an explicit lower-tier quality URL while another tier holds a different URL
+  const isAlreadyExplicitTierStream =
+    Boolean(trimmedExplicit) &&
+    normExp === normRaw &&
+    Object.entries(vq).some(
+      ([k, val]) => k.toLowerCase() !== qTier && pickQualityServerUrl(val) !== trimmedExplicit
+    );
 
   const sourceUrl = String(explicitUrl || trimmed).trim();
   const isTelegram = /t\.me|telegram\.me/i.test(sourceUrl);
@@ -202,12 +224,14 @@ export function resolveStreamBuildPlan(input: StreamBuildPlanInput): StreamBuild
   const needsScaledTranscode =
     input.canScaleRemote &&
     !explicitUrl &&
-    (isDownscaleTier || (qTier === '1080p' && input.streamFallbackMode === 'transcode'));
+    !isAlreadyExplicitTierStream &&
+    (isDownscaleTier ||
+      (qTier === '1080p' && (input.streamFallbackMode === 'transcode' || (input.userPickedQuality && serverNum === 3))));
 
   const isIncompatibleNonTgIos =
     input.isIosWeb && !isTelegram && /\.(mkv|avi|flv|wmv|webm)(\?|#|$)/i.test(sourceUrl);
 
-  const effectiveMode: StreamPlaybackMode = explicitUrl
+  let effectiveMode: StreamPlaybackMode = explicitUrl
     ? input.streamFallbackMode !== 'direct'
       ? input.streamFallbackMode
       : input.explicitRecommendedMode || 'direct'
@@ -215,14 +239,27 @@ export function resolveStreamBuildPlan(input: StreamBuildPlanInput): StreamBuild
       ? 'transcode'
       : input.streamFallbackMode;
 
+  // Server 2 on explicit/1080p uses clean remux MP4 compatibility pipe when server pipe is needed or requested
+  if (input.userPickedQuality && serverNum === 2 && effectiveMode === 'direct' && isTelegram && input.canScaleRemote) {
+    effectiveMode = 'remux';
+  }
+  // Server 3 acts as safe compatibility transcode fallback when remote backend is available
+  if (input.userPickedQuality && serverNum === 3 && input.canScaleRemote && !explicitUrl && isTelegram) {
+    effectiveMode = 'transcode';
+  }
+
   const isServerPipe = effectiveMode === 'remux' || effectiveMode === 'transcode';
   const baseRecMode = explicitUrl
     ? input.explicitRecommendedMode || input.recommendedMode
     : input.recommendedMode;
   const isMp4Direct = !baseRecMode || baseRecMode === 'direct';
 
+  // Server 2 routes through progressive MP4 stream pipe (`/api/stream`) while Server 1/3/4 prefer adaptive HLS `.m3u8`
+  const preferProgressivePipeForServer2 = input.userPickedQuality && serverNum === 2 && !input.isIosWeb;
+
   const useHlsPipeline =
     isServerPipe &&
+    !preferProgressivePipeForServer2 &&
     (!input.isIosWeb || !isMp4Direct || needsScaledTranscode) &&
     (!input.isNativePlatform || input.canScaleRemote);
 

@@ -63,11 +63,12 @@ export default function PosterImage({
         const remoteUrl = buildApiUrl(s);
         const cloudRunPoster = `https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app${s}`;
         if (Capacitor.isNativePlatform()) {
+          // Bundled local asset loads instantaneously (<1ms); missing/future uploads fall back immediately to live backend
+          add(s);
           if (remoteUrl && /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(remoteUrl)) {
             add(remoteUrl);
           }
           add(cloudRunPoster);
-          add(s);
         } else {
           add(s);
           if (remoteUrl && remoteUrl !== s && /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(remoteUrl)) {

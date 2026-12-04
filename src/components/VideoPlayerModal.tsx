@@ -131,6 +131,8 @@ export interface VideoPlayerModalProps {
   hasPrev?: boolean;
   initialDuration?: number;
   initialTime?: number;
+  initialQuality?: string;
+  initialServer?: number;
   onProgress?: (currentTime: number, duration: number) => void;
   onNextEpisode?: () => void;
   onPrevEpisode?: () => void;
@@ -213,6 +215,8 @@ export default function VideoPlayerModal({
   hasPrev,
   initialDuration = 0,
   initialTime = 0,
+  initialQuality,
+  initialServer,
   onProgress,
   manageHistory = true,
 }: VideoPlayerModalProps) {
@@ -284,7 +288,9 @@ export default function VideoPlayerModal({
   const canonicalProbeDurationRef = useRef<number>(0);
   const [explicitRecommendedMode, setExplicitRecommendedMode] = useState<'direct' | 'remux' | 'transcode' | undefined>(undefined);
   const [ignoredTruncatedExplicitQualities, setIgnoredTruncatedExplicitQualities] = useState<Record<string, boolean>>({});
-  const userPickedQualityRef = useRef<boolean>(false);
+  const resolvedInitialQuality = String(initialQuality || (movie as any)?.selectedQuality || '').trim();
+  const resolvedInitialServer = Number(initialServer || (movie as any)?.selectedServer || 1) || 1;
+  const userPickedQualityRef = useRef<boolean>(Boolean(resolvedInitialQuality));
   const exoNetworkRecoveryAttemptsRef = useRef<number>(0);
   const html5NetworkRecoveryAttemptsRef = useRef<number>(0);
   const lastManualQualityPickAtRef = useRef<number>(0);
@@ -341,9 +347,16 @@ export default function VideoPlayerModal({
   const [showLockPrompt, setShowLockPrompt] = useState(false);
   const lockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [videoFit, setVideoFit] = useState<'contain' | 'cover' | 'fill'>('contain');
-  const [selectedQuality, setSelectedQuality] = useState<string>('Auto');
-  const selectedQualityRef = useRef<string>('Auto');
+  const [selectedQuality, setSelectedQuality] = useState<string>(() =>
+    resolvedInitialQuality ? resolvedInitialQuality.toUpperCase() : 'Auto'
+  );
+  const selectedQualityRef = useRef<string>(
+    resolvedInitialQuality ? resolvedInitialQuality.toUpperCase() : 'Auto'
+  );
   selectedQualityRef.current = selectedQuality;
+  const [selectedServer, setSelectedServer] = useState<number>(() => resolvedInitialServer);
+  const selectedServerRef = useRef<number>(resolvedInitialServer);
+  selectedServerRef.current = selectedServer;
   const [showLanguageMenu, setShowLanguageMenu] = useState(false);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
@@ -949,15 +962,20 @@ export default function VideoPlayerModal({
     setExplicitRecommendedMode(undefined);
     setIgnoredTruncatedExplicitQualities({});
     if (manualRetryNonce === 0) {
-      userPickedQualityRef.current = false;
-      setSelectedQuality('Auto');
+      const nextInitQ = String(initialQuality || (movie as any)?.selectedQuality || '').trim();
+      const nextInitSrv = Number(initialServer || (movie as any)?.selectedServer || 1) || 1;
+      const normalizedQ = nextInitQ ? nextInitQ.toUpperCase() : 'Auto';
+      userPickedQualityRef.current = Boolean(nextInitQ);
+      setSelectedQuality(normalizedQ);
+      selectedQualityRef.current = normalizedQ;
+      setSelectedServer(nextInitSrv);
+      selectedServerRef.current = nextInitSrv;
     }
     setPlayableUrl('');
     setStreamSourceKey(`${activeStreamUrl}|${manualRetryNonce}`);
-  }, [isOpen, activeStreamUrl, manualRetryNonce]);
+  }, [isOpen, activeStreamUrl, manualRetryNonce, initialQuality, initialServer]);
 
   useEffect(() => {
-    userPickedQualityRef.current = false;
     setSelectedSubtitle('Off');
     selectedSubtitleRef.current = 'Off';
     setActiveSubtitleCue('');
@@ -1317,8 +1335,9 @@ export default function VideoPlayerModal({
         );
       };
 
+      const activeSrv = Number(selectedServerRef.current || 1) || 1;
       const cachedInfo = manualRetryNonce === 0 ? getCachedStreamInfo(trimmed) : null;
-      const canLaunchExoOptimistically = exoCapable && !cachedInfo && !userPickedQualityRef.current;
+      const canLaunchExoOptimistically = exoCapable && !cachedInfo && !userPickedQualityRef.current && activeSrv === 1;
 
       if (cachedInfo) {
         applyStreamInfoMetadata(cachedInfo, false);
@@ -1383,6 +1402,20 @@ export default function VideoPlayerModal({
         } catch {}
       }
 
+      // Server 3 acts as safe software-decoder compatibility server
+      if (activeSrv === 3) {
+        initialPreferSw = true;
+        if (remoteTranscodeAvailable) {
+          chosenMode = 'transcode';
+          chosenStage = 'level3_transcode';
+        } else {
+          chosenStage = 'level2_sw';
+        }
+      } else if (activeSrv === 2 && remoteTranscodeAvailable && chosenMode === 'direct') {
+        chosenMode = 'remux';
+        chosenStage = 'level2_remux';
+      }
+
       preflightCacheRef.current = {
         url: trimmed,
         recommendedMode: chosenMode,
@@ -1437,6 +1470,7 @@ export default function VideoPlayerModal({
     const plan = resolveStreamBuildPlan({
       rawUrl: trimmed,
       selectedQuality: selectedQuality || 'Auto',
+      selectedServer: selectedServerRef.current || selectedServer || 1,
       videoQualities: effectiveVideoQualities,
       recommendedMode: preflightCacheRef.current.recommendedMode || 'direct',
       explicitRecommendedMode,
@@ -1501,6 +1535,7 @@ export default function VideoPlayerModal({
     streamStartOffset,
     selectedAudioIdx,
     selectedQuality,
+    selectedServer,
     streamSourceKey,
     preflightReadyKey,
     explicitRecommendedMode,
@@ -1531,6 +1566,16 @@ export default function VideoPlayerModal({
     isInteractingRef.current = false;
     showControlsWithTimer();
     setSelectedAudio(verifiedLanguageRef.current);
+    const chosenQ = String(initialQuality || (movie as any)?.selectedQuality || '').trim();
+    if (chosenQ) {
+      const normalizedChosenQ = chosenQ.toUpperCase();
+      setSelectedQuality(normalizedChosenQ);
+      selectedQualityRef.current = normalizedChosenQ;
+      userPickedQualityRef.current = true;
+    }
+    const chosenSrv = Number(initialServer || (movie as any)?.selectedServer || 1) || 1;
+    setSelectedServer(chosenSrv);
+    selectedServerRef.current = chosenSrv;
 
     if (Capacitor.isNativePlatform()) {
       try {
@@ -4163,6 +4208,40 @@ export default function VideoPlayerModal({
                 >
                   <RefreshCw size={15} />
                   <span>Retry</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    abortLocalBridgeStreams();
+                    const curPos = Math.floor(currentTimeRef.current || 0);
+                    if (curPos > 2) resumeOffsetRef.current = curPos;
+                    const maxServers = (selectedQualityRef.current || '').toUpperCase() === '720P' ? 4 : 3;
+                    const nextSrv = ((selectedServerRef.current || 1) % maxServers) + 1;
+                    setSelectedServer(nextSrv);
+                    selectedServerRef.current = nextSrv;
+                    userPickedQualityRef.current = true;
+                    setError(null);
+                    setErrorDetail(null);
+                    setIsLoading(true);
+                    setFallbackStage(nextSrv === 3 ? 'level3_transcode' : 'level1_hw');
+                    fallbackStageRef.current = nextSrv === 3 ? 'level3_transcode' : 'level1_hw';
+                    setPreferSoftwareDecoder(nextSrv === 3);
+                    preferSoftwareRef.current = nextSrv === 3;
+                    setSurfaceMode('texture');
+                    surfaceModeRef.current = 'texture';
+                    setStreamFallbackMode(nextSrv === 3 ? 'transcode' : nextSrv === 2 ? 'remux' : 'direct');
+                    streamFallbackModeRef.current = nextSrv === 3 ? 'transcode' : nextSrv === 2 ? 'remux' : 'direct';
+                    setUseLocalBridgeFallback(false);
+                    showQualityToast(`Switching to Server ${nextSrv}...`);
+                    setManualRetryNonce((n) => n + 1);
+                  }}
+                  className="w-full bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 uppercase tracking-wider"
+                >
+                  <RefreshCw size={14} />
+                  <span>
+                    Switch to Server {((selectedServer || 1) % ((selectedQuality || '').toUpperCase() === '720P' ? 4 : 3)) + 1}
+                  </span>
                 </button>
 
                 <button

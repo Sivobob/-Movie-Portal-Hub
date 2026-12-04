@@ -168,3 +168,51 @@ test('App update prompt detects v3.5.277 update for v3.5.275 and v3.5.276 APK us
   // Installed v3.5.277 must NOT be prompted
   assert.equal(isAppUpdateRequired({ versionName: '3.5.277', versionCode: 35277 }, picked), false);
 });
+
+test('resolveStreamBuildPlan routes Server 1, Server 2, Server 3, and Server 4 cleanly across 480p/720p/1080p', () => {
+  const baseInput = {
+    rawUrl: 'https://t.me/c/12345/200',
+    videoQualities: {},
+    recommendedMode: 'direct' as const,
+    streamFallbackMode: 'direct' as const,
+    canScaleRemote: true,
+    isNativePlatform: true,
+    isIosWeb: false,
+    userPickedQuality: true,
+    audioIdx: 0,
+    durationSec: 5400,
+    startHint: 0,
+    streamStartOffset: 0,
+  };
+
+  // Server 1 (480p/720p) -> Adaptive HLS transcode; (1080p) -> Fast direct
+  const s1_480 = resolveStreamBuildPlan({ ...baseInput, selectedQuality: '480p', selectedServer: 1 });
+  assert.equal(s1_480.effectiveMode, 'transcode');
+  assert.equal(s1_480.useHlsPipeline, true);
+  assert.equal(s1_480.qualityParam, '480p');
+
+  const s1_1080 = resolveStreamBuildPlan({ ...baseInput, selectedQuality: '1080p', selectedServer: 1 });
+  assert.equal(s1_1080.effectiveMode, 'direct');
+
+  // Server 2 -> Progressive MP4 Stream Pipe (/api/stream, useHlsPipeline: false)
+  const s2_720 = resolveStreamBuildPlan({ ...baseInput, selectedQuality: '720p', selectedServer: 2 });
+  assert.equal(s2_720.effectiveMode, 'transcode');
+  assert.equal(s2_720.useHlsPipeline, false);
+  assert.equal(s2_720.qualityParam, '720p');
+
+  const s2_1080 = resolveStreamBuildPlan({ ...baseInput, selectedQuality: '1080p', selectedServer: 2 });
+  assert.equal(s2_1080.effectiveMode, 'remux');
+  assert.equal(s2_1080.useHlsPipeline, false);
+
+  // Server 3 -> Safe Compatibility Transcode HLS even on 1080p
+  const s3_1080 = resolveStreamBuildPlan({ ...baseInput, selectedQuality: '1080p', selectedServer: 3 });
+  assert.equal(s3_1080.effectiveMode, 'transcode');
+  assert.equal(s3_1080.useHlsPipeline, true);
+  assert.equal(s3_1080.qualityParam, '1080p');
+
+  // Server 4 (720p) -> High-Speed Adaptive HLS transcode
+  const s4_720 = resolveStreamBuildPlan({ ...baseInput, selectedQuality: '720p', selectedServer: 4 });
+  assert.equal(s4_720.effectiveMode, 'transcode');
+  assert.equal(s4_720.useHlsPipeline, true);
+  assert.equal(s4_720.qualityParam, '720p');
+});

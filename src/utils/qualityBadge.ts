@@ -89,23 +89,25 @@ export function getQualityTierRank(item?: any): number {
 
 /**
  * Returns the label shown directly below the Watch Now button:
- * - "Holl Print" for HDTC / CineVood / CAM / HDTS / PreDVD / Hall & Holl Print releases
- * - "4K", "HD 1080p", "HD 720p", "HD" for clean releases
+ * - "Holl Print" for HDTC / CineVood / CAM / HDTS / PreDVD / Holl Print releases
+ * - "HD" for clean HD releases
+ * - "4K" for 4K Ultra HD releases
  */
-export function getWatchNowQualityLabel(movie?: any): string {
-  if (normalizeQualityBadge(movie?.qualityBadge) === 'HD') return 'HD';
-  if (normalizeQualityBadge(movie?.qualityBadge) === '4K') return '4K';
+export function getWatchNowQualityLabel(movie?: any): 'Holl Print' | 'HD' | '4K' {
+  const normBadge = normalizeQualityBadge(movie?.qualityBadge);
+  if (normBadge === '4K') return '4K';
+  if (normBadge === 'HD') return 'HD';
   if (isHollywoodPrintMovie(movie)) return 'Holl Print';
   const qualText = [
     movie?.qualityBadge,
+    movie?.printType,
     movie?.sourceFileName,
     movie?.sourceCaption,
     movie?.title,
   ].filter(Boolean).join(' ').toLowerCase();
 
+  if (isHollywoodPrintText(qualText)) return 'Holl Print';
   if (/\b(?:4k|uhd|2160p)\b/i.test(qualText)) return '4K';
-  if (/\b(?:1080p|fhd)\b/i.test(qualText)) return 'HD 1080p';
-  if (/\b720p\b/i.test(qualText)) return 'HD 720p';
   return 'HD';
 }
 

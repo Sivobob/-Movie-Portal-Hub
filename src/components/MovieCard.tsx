@@ -18,9 +18,10 @@ const MovieCard = memo(({
 
   return (
     <motion.div
-      className="flex flex-col cursor-pointer group touch-pan-y select-none"
+      className="flex flex-col cursor-pointer group touch-pan-y select-none transform-gpu"
       whileHover={{ y: -2 }}
-      whileTap={{ scale: 0.98 }}
+      whileTap={{ scale: 0.97 }}
+      transition={{ duration: 0.14, ease: 'easeOut' }}
       onClick={onClick}
     >
       <div className="relative rounded-xl overflow-hidden aspect-[2/3] shadow-lg shadow-black/80 border border-white/15 group-hover:border-white/45 bg-black transition-colors">

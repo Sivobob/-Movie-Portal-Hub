@@ -6467,7 +6467,18 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
         isSeriesItem
       );
 
-      if (cfg.autoPublishVerified && draft.title && !looksGenericTelegramName(draft.title)) {
+      if (
+        cfg.autoPublishVerified &&
+        draft.title &&
+        !looksGenericTelegramName(draft.title) &&
+        !isJunkCatalogRecord({
+          id: draft.draftId,
+          title: draft.title,
+          sourceFileName: draft.sourceFileName,
+          sourceCaption: draft.sourceCaption,
+          duration: draft.durationSec,
+        })
+      ) {
         const nowMs = Date.now();
         const itemDateMs = realMsgDateMs > 0 ? realMsgDateMs : nowMs;
         let resolvedPoster = draft.posterUrl ? upgradePosterUrl(draft.posterUrl, 1080) || draft.posterUrl : '';

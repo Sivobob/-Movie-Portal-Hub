@@ -120,7 +120,39 @@ input, textarea, select, [contenteditable="true"] {
   scrollbar-color: #27272a transparent;
 }
 
+/* Ultra Smooth++ GPU compositing, tap latency elimination & momentum scroll */
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+.overflow-x-auto,
+.overflow-x-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-behavior: smooth;
+}
+
+img {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
 /* Animations */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @keyframes pulseGlow {
   0%, 100% {
     opacity: 1;

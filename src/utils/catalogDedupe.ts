@@ -9,7 +9,8 @@ export function stripChannelPrefixesForTitle(rawTitle?: string | null): string {
     s = s.replace(EXTRA_CHANNEL_PREFIX_RE, '').trim();
     s = s.replace(/^(?:MOVIE|Telegram)(?=[A-Z][a-z])/, '').trim();
     s = s.replace(/^Telegram\s+(?=Storeys\b)/i, '').trim();
-    s = s.replace(/^None\s+(?=Christopher\b)/i, '').trim();
+    s = s.replace(/^None\s+(?=[A-Z])/i, '').trim();
+    s = s.replace(/^team\s+(?=The\b)/i, '').trim();
     s = s.replace(/^Hevc\s+(?=[A-Z])/i, '').trim();
     s = s.replace(/^Tg\s+(?=[A-Z])/i, '').trim();
     s = s.replace(/^Join\s+(?:Media)?(?=[A-Z])/i, '').trim();
@@ -35,6 +36,8 @@ export function stripChannelPrefixesForTitle(rawTitle?: string | null): string {
   s = s.replace(/\s*\((?:film|tv\s*series|character|miniseries|\d{4}\s+film)\)\s*$/i, '').trim();
   // Remove trailing quality/rip/language tags left from filenames
   s = s.replace(/\s+(?:576p|480p|720p|1080p|2160p|PreDVDRip|JIOTV|HDRip|WEBRip|WEB-DL|Hin\s+Eng|Dual\s+Audio|HQ)\b.*$/i, '').trim();
+  // Strip FFmpeg/segment timestamps like "-00 24 23 931-01 27 46 042-00 00 00 000-01"
+  s = s.replace(/-\d{2}[\s.]\d{2}[\s.]\d{2}[\s.]\d{3}(?:[-–—\s.\d]*)?$/i, '').trim();
   // Strip truncated trailing unclosed brackets/parens like " (20", " (200", " (1", " [01-09", " ("
   s = s.replace(/\s*[\[(]\s*(?:(?:19|20)?\d{0,2}|[0-9-]+)?\s*$/, '').trim();
   // If an unclosed "(" remains with a word inside (e.g. "Keertiman (Ghilli"), close it cleanly
@@ -57,6 +60,21 @@ export function isJunkCatalogRecord(m: any): boolean {
   if (/\bsample\s+\d+s\b/i.test(rawTitle) || /\bsample\s+mandaadi\b/i.test(rawTitle)) return true;
   if (/^(?:ttyy|hhg|bhvv|vvvv|hbb|th)(?:\s+part\s*0?\d+)?$/i.test(rawTitle)) return true;
   if (/\bMatch\s+Highlights\b/i.test(String(m.sourceFileName || m.sourceCaption || rawTitle))) return true;
+  if (/\b\d+(?:st|nd|rd|th)\s+(?:T20I|ODI|Test)\s+Highlights\b/i.test(rawTitle)) return true;
+  if (/\bTour\s+of\b.+\bHighlights\b/i.test(rawTitle)) return true;
+
+  // Filter short non-movie music videos
+  const dur = Number(m.duration || 0);
+  if (
+    dur > 0 &&
+    dur < 600 &&
+    !(Array.isArray(m.seasons) && m.seasons.length > 0) &&
+    /^(?:A\s*R\s*Rahman|Pritam|Alka\s+Yagnik|Udit\s+Narayan|Kumar\s+Sanu|B\.?\s*Praak|DJ\s+Snake|Luis\s+Fonsi|Daddy\s+Yankee|Arijit\s+Singh|Mithoon|Jeet\s+Gannguli|Bobby\s+Imran|Amit\s+Trivedi|Javed\s+Mohsin|Vishal\s+Chandrashekar|Shreya\s+Ghoshal|Neha\s+Kakkar|Badshah|Yo\s+Yo\s+Honey\s+Singh|Himesh\s+Reshammiya|Atif\s+Aslam|Sonu\s+Nigam|Armaan\s+Malik|Jubin\s+Nautiyal|Darshan\s+Raval|KK\b)/i.test(
+      rawTitle
+    )
+  ) {
+    return true;
+  }
 
   // Filter out raw camera dumps, audio track releases, and non-movie codes
   if (/^km\s*20\d{4,8}/i.test(rawTitle) || /^km\s+\d+/i.test(rawTitle)) return true;

@@ -914,7 +914,9 @@ export default function HomePage() {
             ''
         ).trim();
 
-      let epStream = getEpStream(ep);
+      const hasExplicitServerPick = Boolean(movie?.selectedQuality || movie?.selectedServer);
+      const explicitSelectedStream = hasExplicitServerPick ? String(movie?.streamingUrl || '').trim() : '';
+      let epStream = explicitSelectedStream || getEpStream(ep);
 
       if (!epStream) {
         for (let si = 0; si < movie.seasons.length; si++) {
@@ -955,6 +957,8 @@ export default function HomePage() {
           language: audioLanguage || movie.language,
           currentTime: resumeTime,
           initialDuration: epDurationSec,
+          selectedQuality: movie.selectedQuality,
+          selectedServer: movie.selectedServer,
         };
         playingMovieRef.current = nextPlaying;
         setPlayingMovie(nextPlaying);
@@ -1666,6 +1670,8 @@ export default function HomePage() {
           language={playingMovie.language || playingMovie.movie?.language}
           initialDuration={playingMovie.initialDuration || playingMovie.duration || 0}
           initialTime={playingMovie.currentTime || 0}
+          initialQuality={playingMovie.selectedQuality}
+          initialServer={playingMovie.selectedServer}
           onEpisodeChange={(sIdx, eIdx) => {
             activeSeasonIndexRef.current = sIdx;
             activeEpisodeIndexRef.current = eIdx;

@@ -368,9 +368,15 @@ export async function resolveBestImdbMatch(
   let winner = scoredCandidates[0];
   const alternateMatches = scoredCandidates.slice(0, 6).map((x) => x.cand);
 
-  // Accept exact-year top IMDb result if IMDb stores an international/English alias (e.g. Bawandar -> Sandstorm 2000)
+  // Accept exact-year top IMDb result ONLY when IMDb itself returned <= 2 tight alias hits for a short title
+  // (e.g. Bawandar -> Sandstorm 2000), NEVER when a multi-word title simply had no match and IMDb returned random movies
   let usedEnglishAlias = false;
-  if ((!winner || winner.score < 25) && firstImdbExactYearAlias) {
+  if (
+    (!winner || winner.score < 25) &&
+    firstImdbExactYearAlias &&
+    allCandidatesMap.size <= 2 &&
+    parsed.cleanTitle.split(/\s+/).filter(Boolean).length <= 3
+  ) {
     winner = { cand: firstImdbExactYearAlias, score: 68 };
     usedEnglishAlias = true;
   }
@@ -534,10 +540,25 @@ export async function resolveBestImdbMatch(
     suggestedCategory = suggestedCategory.toLowerCase().includes('anime') ? 'Anime Series' : 'Web Series';
   }
 
+  const resolvedTitleRaw = d?.title || winner.cand.title;
+  const resolvedSimWithParsed = getTitleSimilarityScore(resolvedTitleRaw, parsed.cleanTitle);
+  const isWorkingOrForeignMismatch =
+    Boolean(parsed.cleanTitle) &&
+    !looksGenericTelegramName(parsed.cleanTitle) &&
+    (/^untitled\b/i.test(resolvedTitleRaw) ||
+      /\bproject$/i.test(resolvedTitleRaw) ||
+      /^(?:suriya\s+\d+|d\d{2,3})$/i.test(resolvedTitleRaw) ||
+      resolvedSimWithParsed < 26);
+
+  const safeTitle = isWorkingOrForeignMismatch ? parsed.cleanTitle : resolvedTitleRaw;
+  const safeOriginalTitle = isWorkingOrForeignMismatch
+    ? parsed.cleanTitle
+    : d?.originalTitle || d?.title || winner.cand.title;
+
   return {
     imdbId: d?.imdbId || winner.cand.imdbId,
-    title: d?.title || winner.cand.title,
-    originalTitle: d?.originalTitle || d?.title || winner.cand.title,
+    title: safeTitle,
+    originalTitle: safeOriginalTitle,
     releaseYear: finalYear,
     posterUrl: bestPoster,
     backdropUrl: bestBackdrop,

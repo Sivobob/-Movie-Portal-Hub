@@ -49,6 +49,7 @@ import {
 } from '../utils/duration';
 import { resolveEpisodePlaybackDurationSec } from '../utils/playerHelpers';
 import { getEpisodeDisplayLabel } from '../services/movieStorage';
+import { getWatchNowQualityLabel } from '../utils/qualityBadge';
 import {
   DEFAULT_MOVIE_PALETTE,
   extractPosterPalette,
@@ -948,7 +949,37 @@ export default function MovieDetailsModal({
                 </span>
               </button>
 
-
+              {(() => {
+                const badgeTarget = currentEpisodeObj
+                  ? {
+                      ...movie,
+                      ...currentEpisodeObj,
+                      qualityBadge: currentEpisodeObj.qualityBadge || movie.qualityBadge,
+                      sourceFileName: currentEpisodeObj.sourceFileName || movie.sourceFileName,
+                    }
+                  : movie;
+                const watchPrintLabel = getWatchNowQualityLabel(badgeTarget);
+                const isHoll = watchPrintLabel === 'Holl Print';
+                return (
+                  <div className="mt-2 flex items-center justify-center">
+                    <span
+                      data-testid="watch-now-quality-label"
+                      className={`inline-flex items-center gap-1.5 text-[11.5px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-md border ${
+                        isHoll
+                          ? 'text-amber-300 bg-amber-500/15 border-amber-400/30'
+                          : 'text-[#35E6C5] bg-[#35E6C5]/12 border-[#35E6C5]/30'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          isHoll ? 'bg-amber-400' : 'bg-[#35E6C5]'
+                        }`}
+                      />
+                      {watchPrintLabel}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* 4. FOUR CIRCULAR ACTION BUTTONS: Add to Watchlist | Rate & Review | Mark as Watched | More */}
