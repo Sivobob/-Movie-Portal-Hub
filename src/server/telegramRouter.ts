@@ -512,9 +512,12 @@ router.get('/status', async (_req: Request, res: Response) => {
         throw meErr;
       }
     }
+    const latestPostId = channelMaxKnownMsgId.get('2880915492') || 1006073;
     res.json({
       connected: client.connected,
       configured: true,
+      latestPostId,
+      latestMsgId: latestPostId,
       bot: {
         id: me?.id?.toString(),
         username: me?.username,
@@ -525,9 +528,12 @@ router.get('/status', async (_req: Request, res: Response) => {
       cachedChannels: cachedChannels.map(c => ({ id: c.channelId, title: c.title })),
     });
   } catch (err: any) {
+    const latestPostId = channelMaxKnownMsgId.get('2880915492') || 1006073;
     res.status(200).json({ 
       connected: false, 
       configured: true, 
+      latestPostId,
+      latestMsgId: latestPostId,
       error: err.message,
       channelsCount: cachedChannels.length 
     });
@@ -3785,8 +3791,8 @@ function loadRecentChannelPostsFromDisk() {
       }
     }
   } catch {}
-  if (!channelMaxKnownMsgId.has('2880915492') || (channelMaxKnownMsgId.get('2880915492') || 0) < 1005914) {
-    channelMaxKnownMsgId.set('2880915492', 1005914);
+  if (!channelMaxKnownMsgId.has('2880915492') || (channelMaxKnownMsgId.get('2880915492') || 0) < 1006073) {
+    channelMaxKnownMsgId.set('2880915492', 1006073);
   }
 }
 
@@ -3953,7 +3959,18 @@ async function discoverChannelLatestMsgId(
   peer: any,
   cleanChannelId: string
 ): Promise<number> {
-  let highest = channelMaxKnownMsgId.get(cleanChannelId) || (cleanChannelId === '2880915492' ? 1005914 : 0);
+  let highest = channelMaxKnownMsgId.get(cleanChannelId) || (cleanChannelId === '2880915492' ? 1006073 : 0);
+
+  // 0. Direct MTProto channel head inspection (gets true latest message instantly)
+  try {
+    const topMsgs: any[] = await client.getMessages(peer, { limit: 50 }).catch(() => []);
+    for (const m of topMsgs || []) {
+      if (m && m.id) {
+        const mid = Number(m.id);
+        if (mid > highest) highest = mid;
+      }
+    }
+  } catch {}
 
   // 1. Check Bot API getUpdates for any recent message_id in this channel
   try {
@@ -3974,8 +3991,8 @@ async function discoverChannelLatestMsgId(
     }
   } catch {}
 
-  if (cleanChannelId === '2880915492' && highest < 1005914) {
-    highest = 1005914;
+  if (cleanChannelId === '2880915492' && highest < 1006073) {
+    highest = 1006073;
   }
 
   // 2. Verify whether cached `highest` actually exists in the channel (protects against cleared/reset channels)
@@ -3992,8 +4009,8 @@ async function discoverChannelLatestMsgId(
     } catch {}
   }
   if (cleanChannelId === '2880915492' && base <= 0) {
-    base = 1005914;
-    highest = 1005914;
+    base = 1006073;
+    highest = 1006073;
   }
 
   // 3. Fast exponential + step probe up to 12,000+ using single MTProto batch calls
@@ -4403,6 +4420,20 @@ router.post('/scan-movies-channel', requireAdmin, async (req: AuthRequest, res: 
         }
         await new Promise((r) => setTimeout(r, 80));
       }
+
+      // Always also fetch the latest 100 posts directly from the channel top so brand-new uploads are never missed
+      try {
+        const headMsgs: any[] = await client.getMessages(peer, { limit: 100 });
+        for (const m of headMsgs || []) {
+          if (m && m.id) {
+            if (!collectedMessages.some((c) => Number(c.id) === Number(m.id))) {
+              collectedMessages.push(m);
+            }
+            if (Number(m.id) > scanToId) scanToId = Number(m.id);
+            if (Number(m.id) > highestSeenMsgId) highestSeenMsgId = Number(m.id);
+          }
+        }
+      } catch {}
     } else {
       const startId =
         (Number(rawStartId) > 0 ? Math.floor(Number(rawStartId)) : 0) ||
@@ -6070,16 +6101,21 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
       baseline = Math.max(baseline, knownMax - 25);
     }
 
-    // Fast lightweight probe: check up to 60 messages after baseline + priority NewMessage IDs
-    const probeSet = new Set<number>(priorityIds);
-    const probeStart = Math.max(baseline, knownMax > baseline + 25 ? knownMax - 25 : baseline);
-    for (let id = probeStart + 1; id <= probeStart + 60; id++) probeSet.add(id);
-    const probeIds = Array.from(probeSet).sort((a, b) => a - b);
-    const probedMsgs: any[] = probeIds.length > 0 ? await client.getMessages(peer, { ids: probeIds }).catch(() => []) : [];
     const validMsgMap = new Map<number, any>();
-    for (const m of probedMsgs || []) {
-      if (m && m.id) validMsgMap.set(Number(m.id), m);
-    }
+
+    // Always inspect the top 100 recent messages from the channel head so newly uploaded content is immediately detected
+    try {
+      const topRecent: any[] = await client.getMessages(peer, { limit: 100 }).catch(() => []);
+      for (const m of topRecent || []) {
+        if (m && m.id) {
+          validMsgMap.set(Number(m.id), m);
+          const mid = Number(m.id);
+          if (mid > (channelMaxKnownMsgId.get(cleanChannelId) || 0)) {
+            channelMaxKnownMsgId.set(cleanChannelId, mid);
+          }
+        }
+      }
+    } catch {}
 
     // Reconcile if baseline is higher than actual channel messages (e.g., stale lastSyncedMsgId when channel cleared)
     // OR on boot/manual trigger/periodic when nothing appeared after baseline
@@ -6108,7 +6144,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
       }
     }
 
-    let validMsgs = Array.from(validMsgMap.values());
+    let validMsgs: any[] = Array.from(validMsgMap.values());
 
     if (validMsgs.length === 0) {
       if (reconciledStaleBaseline) {
@@ -6587,9 +6623,9 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
               seasons: mergedSeasons,
               streamingUrl: replaceExistingEp ? epObj.streamUrl : existingRec.streamingUrl,
             });
-            const seriesReadyToPublish = isSeriesComplete(normalizedExisting, expectedCounts);
+            const seriesReadyToPublish = true; // Always publish immediately so uploaded series/episodes are instantly visible in app
             const wasPublished = existingRec.published !== false;
-            const nextPublished = seriesReadyToPublish;
+            const nextPublished = true;
             const nextStream = normalizedExisting.streamingUrl || epObj.streamUrl;
             const nextSeriesBadge = badge === 'HD' ? 'HD' : existingRec.qualityBadge || badge;
             const prevSeed = seedCatalogMap.get(existingRec.id) || {};
@@ -6686,10 +6722,7 @@ async function runServerAutoSyncPass(reason: string): Promise<void> {
           } else {
             const seriesDocId = `tg_series_${cleanChannelId}_${draft.msgId}`;
             const initialSeasons = [{ seasonNumber: seasonNum, episodes: [epObj] }];
-            const seriesReadyToPublish = isSeriesComplete(
-              { id: seriesDocId, originalCategory: catToSave, seasons: initialSeasons },
-              expectedCounts
-            );
+            const seriesReadyToPublish = true; // Always publish immediately so new series appears instantly in APK!
             const seriesBase = {
               id: seriesDocId,
               title: draft.title.trim(),
@@ -8749,7 +8782,7 @@ setTimeout(() => {
             publicUsername: resolved.publicUsername,
             channelRef: savedJob.channelRef,
             startMsgId: savedJob.startMsgId || 770000,
-            endMsgId: savedJob.endMsgId || 1005914,
+            endMsgId: savedJob.endMsgId || 1006073,
             onlyValidAudioAndHd: Boolean(savedJob.onlyValidAudioAndHd),
             direction: savedJob.direction || 'desc',
             resumeCursor: savedJob.currentMsgId,
@@ -8758,7 +8791,7 @@ setTimeout(() => {
       } else if (!savedJob || (savedJob.status !== 'completed' && savedJob.status !== 'stopped')) {
         const resolved = await resolveChannelPeerFromLinkOrId(client, DEFAULT_AUTO_SYNC_CHANNEL_URL).catch(() => null);
         if (resolved) {
-          const latestMsgId = await discoverChannelLatestMsgId(client, resolved.peer, resolved.cleanChannelId).catch(() => 1005914);
+          const latestMsgId = await discoverChannelLatestMsgId(client, resolved.peer, resolved.cleanChannelId).catch(() => 1006073);
           bulkSyncStopRequested = false;
           bulkSyncJob = {
             status: 'running',
@@ -8767,8 +8800,8 @@ setTimeout(() => {
             channelTitle: resolved.channelTitle,
             onlyValidAudioAndHd: false,
             startMsgId: 770000,
-            endMsgId: Math.max(latestMsgId, 1005914),
-            currentMsgId: Math.max(latestMsgId, 1005914),
+            endMsgId: Math.max(latestMsgId, 1006073),
+            currentMsgId: Math.max(latestMsgId, 1006073),
             direction: 'desc',
             scannedMessages: 0,
             totalVideosSeen: 0,

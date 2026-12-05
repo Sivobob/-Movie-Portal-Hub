@@ -28,8 +28,8 @@ import {
   X,
   Sun,
 } from 'lucide-react';
-import { Capacitor } from '@capacitor/core';
 import { StatusBar } from '@capacitor/status-bar';
+import { Capacitor } from '@capacitor/core';
 import {
   abortLocalBridgeStreams,
   buildApiUrl,
@@ -39,6 +39,7 @@ import {
   getNativeLocalBridgeUrl,
   getRemoteTranscodeBackendUrl,
   hasRemoteTranscodeBackend,
+  isNativeAppRuntime,
   isUsingLocalNativeBridge,
   PRE_BACKEND_URL,
   probeWorkingBackendUrl,
@@ -47,7 +48,7 @@ import { fetchStreamInfo, formatClockTime, getCachedStreamInfo, parseDurationToS
 import { isEpisodeNewActive, getEpisodeDisplayLabel } from '../services/movieStorage';
 import { resolveEpisodeDisplayInfo, useSeriesEpisodeMetadata } from '../services/seriesEpisodeMetadata';
 import { normalizePlayerTrackList } from '../utils/videoQuality';
-import { resolveAuthoritativePlaybackDuration, resolveEpisodePlaybackDurationSec, resolveStreamBuildPlan } from '../utils/playerHelpers';
+import { resolveAuthoritativePlaybackDuration, resolveEpisodePlaybackDurationSec, resolveStreamBuildPlan, resolveNativeServerProfile } from '../utils/playerHelpers';
 import { useAuth } from '../context/AuthContext';
 import { recordMovieViewStart } from '../services/movieViewsService';
 
@@ -259,12 +260,12 @@ export default function VideoPlayerModal({
   const [html5ReconnectNonce, setHtml5ReconnectNonce] = useState(0);
   const [hasDecodedFrame, setHasDecodedFrame] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
-  const [isAutoplayMuted, setIsAutoplayMuted] = useState(() => !Capacitor.isNativePlatform() && isAppleMobileBrowser());
+  const [isAutoplayMuted, setIsAutoplayMuted] = useState(() => !isNativeAppRuntime() && isAppleMobileBrowser());
   const [seekPreviewTime, setSeekPreviewTime] = useState<number | null>(null);
   const isDraggingSeekRef = useRef(false);
   const seekPreviewTimeRef = useRef<number | null>(null);
   const handleSeekCommitRef = useRef<() => void>(() => {});
-  const wasMutedByAutoplayRef = useRef(!Capacitor.isNativePlatform() && isAppleMobileBrowser());
+  const wasMutedByAutoplayRef = useRef(!isNativeAppRuntime() && isAppleMobileBrowser());
   const autoplayBlockedRef = useRef(false);
   const durationRef = useRef(initialDuration || 0);
   const knownDurationRef = useRef(initialDuration || 0);

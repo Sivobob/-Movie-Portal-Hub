@@ -1224,54 +1224,93 @@ export function installAndroidStreamBridge(localBaseUrl: string) {
     },
 
     async getStreamInfoDirect(telegramUrl: string) {
+      if (!hasBrowserTelegramConfig()) {
+        return {
+          ok: false,
+          status: 'error',
+          missingCredentials: true,
+          notFound: false,
+          error: 'Telegram direct credentials not configured on device',
+        };
+      }
       try {
         return await computeStreamInfo(telegramUrl);
       } catch (err: any) {
         const msg = err?.message || 'Failed to inspect local Telegram stream';
-        const notFound = /not found|no playable video|invalid telegram/i.test(msg);
+        const missingCredentials = /credentials not configured/i.test(msg);
+        const notFound = !missingCredentials && /not found|no playable video|invalid telegram/i.test(msg);
         return {
           ok: false,
           status: 'error',
+          missingCredentials,
           notFound,
           error: msg,
         };
       }
     },
 
-    async resolveMeta(reqId: string, telegramUrl: string) {
-      try {
-        const meta = await resolveTelegramDocument(telegramUrl);
-        await sendMeta(reqId, {
-          ok: true,
-          fileSize: meta.fileSize,
-          durationSec: meta.headerProbe?.durationSec || meta.durationSec,
-          mimeType: meta.mimeType,
-          fileName: meta.fileName,
-          width: meta.width,
-          height: meta.height,
-        });
-      } catch (err: any) {
-        const msg = err?.message || 'Failed to resolve Telegram video';
-        await sendMeta(reqId, {
+    resolveMeta(reqId: string, telegramUrl: string): boolean {
+      if (!hasBrowserTelegramConfig()) {
+        void sendMeta(reqId, {
           ok: false,
-          notFound: /not found|no playable video|invalid telegram/i.test(msg),
-          error: msg,
+          missingCredentials: true,
+          notFound: false,
+          error: 'Telegram direct credentials not configured on device',
         });
+        return true;
       }
+      (async () => {
+        try {
+          const meta = await resolveTelegramDocument(telegramUrl);
+          await sendMeta(reqId, {
+            ok: true,
+            fileSize: meta.fileSize,
+            durationSec: meta.headerProbe?.durationSec || meta.durationSec,
+            mimeType: meta.mimeType,
+            fileName: meta.fileName,
+            width: meta.width,
+            height: meta.height,
+          });
+        } catch (err: any) {
+          const msg = err?.message || 'Failed to resolve Telegram video';
+          const missingCredentials = /credentials not configured/i.test(msg);
+          await sendMeta(reqId, {
+            ok: false,
+            missingCredentials,
+            notFound: !missingCredentials && /not found|no playable video|invalid telegram/i.test(msg),
+            error: msg,
+          });
+        }
+      })();
+      return true;
     },
 
-    async resolveStreamInfo(reqId: string, telegramUrl: string) {
-      try {
-        const payload = await computeStreamInfo(telegramUrl);
-        await sendMeta(reqId, payload);
-      } catch (err: any) {
-        const msg = err?.message || 'Failed to inspect local Telegram stream';
-        await sendMeta(reqId, {
+    resolveStreamInfo(reqId: string, telegramUrl: string): boolean {
+      if (!hasBrowserTelegramConfig()) {
+        void sendMeta(reqId, {
           ok: false,
-          notFound: /not found|no playable video|invalid telegram/i.test(msg),
-          error: msg,
+          missingCredentials: true,
+          notFound: false,
+          error: 'Telegram direct credentials not configured on device',
         });
+        return true;
       }
+      (async () => {
+        try {
+          const payload = await computeStreamInfo(telegramUrl);
+          await sendMeta(reqId, payload);
+        } catch (err: any) {
+          const msg = err?.message || 'Failed to inspect local Telegram stream';
+          const missingCredentials = /credentials not configured/i.test(msg);
+          await sendMeta(reqId, {
+            ok: false,
+            missingCredentials,
+            notFound: !missingCredentials && /not found|no playable video|invalid telegram/i.test(msg),
+            error: msg,
+          });
+        }
+      })();
+      return true;
     },
 
     async pumpRange(reqId: string, telegramUrl: string, startByte: number, endByte: number) {

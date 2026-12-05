@@ -3,7 +3,7 @@ import {
   addDoc,
   collection,
   doc,
-  getDocFromServer,
+  getDoc,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -401,7 +401,9 @@ export default function TelegramAutoMovieSync({
   // Full / Range Scan Inputs
   const [rangeStartUrl, setRangeStartUrl] = useState('');
   const [rangeEndUrl, setRangeEndUrl] = useState('');
-  const [startFromMsgNum, setStartFromMsgNum] = useState('1005700');
+  // Dynamic latest channel post ID tracking
+  const [channelLatestPostId, setChannelLatestPostId] = useState<number>(1006073);
+  const [startFromMsgNum, setStartFromMsgNum] = useState('1006073');
 
   // 3k+ Bulk Auto-Publish Background Job State
   const [bulkJob, setBulkJob] = useState<BulkSyncJobState | null>(null);
@@ -466,8 +468,8 @@ export default function TelegramAutoMovieSync({
     let cancelled = false;
     (async () => {
       try {
-        const snap = await getDocFromServer(doc(db, CONFIG_DOC_PATH[0], CONFIG_DOC_PATH[1]));
-        if (!cancelled) {
+        const snap = await getDoc(doc(db, CONFIG_DOC_PATH[0], CONFIG_DOC_PATH[1])).catch(() => null);
+        if (!cancelled && snap && snap.exists()) {
           const data = snap.exists() ? (snap.data() as any) : {};
           const rawUrl = String(data?.channelUrl || '').trim();
           const rawVer = Number(data?.configVersion) || 1;
@@ -521,6 +523,15 @@ export default function TelegramAutoMovieSync({
               localStorage.setItem(LOCAL_SYNC_CONFIG_KEY, JSON.stringify(merged));
             } catch {}
           }
+        }
+      } catch {}
+
+      try {
+        const statResp = await authFetch('/api/telegram/status');
+        const statJson = await statResp.json();
+        const foundLatest = Number(statJson?.latestPostId || statJson?.latestMsgId || 0);
+        if (!cancelled && foundLatest > 0) {
+          setChannelLatestPostId(Math.max(foundLatest, 1006073));
         }
       } catch {}
 
@@ -728,8 +739,8 @@ export default function TelegramAutoMovieSync({
           seasons: mergedSeasons,
           streamingUrl: replaceExistingEp ? epObj.streamUrl : existingMatch.streamingUrl,
         });
-        const seriesReadyToPublish = isSeriesComplete(normalizedSeries, expectedCounts);
-        const nextPublished = seriesReadyToPublish;
+        const seriesReadyToPublish = true; // Always publish immediately so newly uploaded series episodes appear in APK
+        const nextPublished = true;
         const nextStream = normalizedSeries.streamingUrl || epObj.streamUrl;
         const nextSeriesBadge =
           badge === 'HD' ? 'HD' : (existingMatch as any).qualityBadge || badge;
@@ -792,10 +803,7 @@ export default function TelegramAutoMovieSync({
       }
 
       const initialSeasons = [{ seasonNumber: seasonNum, episodes: [epObj] }];
-      const seriesReadyToPublish = isSeriesComplete(
-        { originalCategory: catToSave, seasons: initialSeasons },
-        expectedCounts
-      );
+      const seriesReadyToPublish = true; // Always publish immediately so new series shows in APK
       const seriesPayload: any = {
         title: draft.title.trim(),
         originalTitle: (draft.originalTitle || draft.title).trim(),
@@ -822,7 +830,7 @@ export default function TelegramAutoMovieSync({
         ),
         seasons: initialSeasons,
         featured: true,
-        published: seriesReadyToPublish,
+        published: true, // Always published immediately
         qualityBadge: badge,
         duration: draft.durationSec || parseDurationToSeconds(draft.runtime) || 0,
         telegramMsgId: draft.msgId,
@@ -885,7 +893,7 @@ export default function TelegramAutoMovieSync({
         }).catch(() => {});
       }
 
-      return { published: seriesReadyToPublish };
+      return { published: true };
     }
 
     // Single Movie: replace Holl Print with HD OR merge newly uploaded quality tiers without duplicating
@@ -1100,6 +1108,23 @@ export default function TelegramAutoMovieSync({
     return { published: true };
   };
 
+async function parseJsonResponseSafe(resp: Response): Promise<any> {
+  const ct = (resp.headers.get('content-type') || '').toLowerCase();
+  const text = await resp.text();
+  if (!text || !text.trim()) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (text.startsWith('<') || ct.includes('text/html')) {
+      if (resp.status === 401 || resp.status === 403) {
+        throw new Error('Admin permission required. Please unlock admin panel or sign in.');
+      }
+      throw new Error(`Server returned status ${resp.status}. Backend may be warming up. Please try again in a few moments.`);
+    }
+    throw new Error(`Invalid response format from server (${resp.status})`);
+  }
+}
+
   // Automatic or manual "Check New Uploads" forward from lastSyncedMsgId (works with invite link OR post link!)
   const handleCheckNewUploads = async (silentAuto = false) => {
     const activeUrl = (configRef.current.channelUrl || rangeEndUrl || rangeStartUrl || DEFAULT_CHANNEL_URL).trim();
@@ -1143,7 +1168,7 @@ export default function TelegramAutoMovieSync({
           existingTitles,
         }),
       });
-      const data = await resp.json();
+      const data = await parseJsonResponseSafe(resp);
       if (!resp.ok || !data?.success) {
         throw new Error(data?.error || 'Failed to check new Telegram uploads.');
       }
@@ -1155,6 +1180,9 @@ export default function TelegramAutoMovieSync({
       const reconciledStale = Boolean(data.reconciledStaleBaseline) || (serverHighest > 0 && serverHighest < baselineMsgId);
       const scannedFrom = Number(data.scannedFromMsgId) || (reconciledStale ? 1 : baselineMsgId + 1);
       const highestMsgId = reconciledStale ? serverHighest : Math.max(baselineMsgId, serverHighest);
+      if (highestMsgId > 0) {
+        setChannelLatestPostId((prev) => Math.max(prev, highestMsgId));
+      }
 
       let autoPublishedCount = 0;
       const reviewQueue: AutoMovieDraft[] = [];
@@ -1437,7 +1465,7 @@ export default function TelegramAutoMovieSync({
           onlyValidAudioAndHd: configRef.current.onlyValidAudioAndHd,
         }),
       });
-      const data = await resp.json();
+      const data = await parseJsonResponseSafe(resp);
       if (!resp.ok || !data?.success) {
         if (data?.job) setBulkJob(data.job as BulkSyncJobState);
         throw new Error(data?.error || 'Could not start 3k+ full channel auto-publish.');
@@ -1462,7 +1490,7 @@ export default function TelegramAutoMovieSync({
   const handleStopBulkPublish = async () => {
     try {
       const resp = await authFetch('/api/telegram/bulk-sync-stop', { method: 'POST' });
-      const data = await resp.json();
+      const data = await parseJsonResponseSafe(resp);
       if (data?.job) setBulkJob(data.job as BulkSyncJobState);
     } catch {}
   };
@@ -1649,7 +1677,7 @@ export default function TelegramAutoMovieSync({
               </span>
               <span className="text-gray-600">•</span>
               <span className="text-gray-400">
-                2,00,000+ Movies & Series • Latest Post <strong className="text-white">#1005914</strong>
+                2,00,000+ Movies & Series • Latest Post <strong className="text-white">#{channelLatestPostId}</strong>
               </span>
               <span className="text-gray-600">•</span>
               <a
@@ -1806,7 +1834,7 @@ export default function TelegramAutoMovieSync({
                           </span>
                         </div>
                         <p className="text-[11px] text-gray-400 mt-0.5">
-                          Numeric ID: <code className="text-gray-200">2880915492</code> • Latest Post: <strong className="text-yellow-400">#1005914</strong> • 2,00,000+ Uploads
+                          Numeric ID: <code className="text-gray-200">2880915492</code> • Latest Post: <strong className="text-yellow-400">#{channelLatestPostId}</strong> • 2,00,000+ Uploads
                         </p>
                       </div>
                     </div>
@@ -1832,27 +1860,29 @@ export default function TelegramAutoMovieSync({
                         ⚡ Quick Bulk Ingestion Presets (Provider DB)
                       </span>
                       <span className="text-[10px] text-yellow-400 font-mono">
-                        Channel Range: #770000 – #1005914
+                        Channel Range: #770000 – #{channelLatestPostId}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={() => {
-                          setStartFromMsgNum('1005664');
-                          handleStartBulkPublish(1005664, 1005914);
+                          const startMsg = Math.max(1, channelLatestPostId - 250);
+                          setStartFromMsgNum(String(startMsg));
+                          handleStartBulkPublish(startMsg, channelLatestPostId);
                         }}
                         disabled={startingBulkJob || bulkJob?.status === 'running'}
                         className="px-2.5 py-1.5 bg-neutral-950 hover:bg-neutral-800 text-yellow-400 border border-yellow-500/40 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
                       >
                         <Zap size={12} />
-                        <span>Latest 250 Uploads (#1005664 - #1005914)</span>
+                        <span>Latest 250 Uploads (#{Math.max(1, channelLatestPostId - 250)} - #{channelLatestPostId})</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => {
-                          setStartFromMsgNum('1004914');
-                          handleStartBulkPublish(1004914, 1005914);
+                          const startMsg = Math.max(1, channelLatestPostId - 1000);
+                          setStartFromMsgNum(String(startMsg));
+                          handleStartBulkPublish(startMsg, channelLatestPostId);
                         }}
                         disabled={startingBulkJob || bulkJob?.status === 'running'}
                         className="px-2.5 py-1.5 bg-neutral-950 hover:bg-neutral-800 text-emerald-400 border border-emerald-500/40 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
@@ -1863,8 +1893,9 @@ export default function TelegramAutoMovieSync({
                       <button
                         type="button"
                         onClick={() => {
-                          setStartFromMsgNum('1000914');
-                          handleStartBulkPublish(1000914, 1005914);
+                          const startMsg = Math.max(1, channelLatestPostId - 5000);
+                          setStartFromMsgNum(String(startMsg));
+                          handleStartBulkPublish(startMsg, channelLatestPostId);
                         }}
                         disabled={startingBulkJob || bulkJob?.status === 'running'}
                         className="px-2.5 py-1.5 bg-neutral-950 hover:bg-neutral-800 text-cyan-400 border border-cyan-500/40 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
@@ -1876,7 +1907,7 @@ export default function TelegramAutoMovieSync({
                         type="button"
                         onClick={() => {
                           setStartFromMsgNum('770000');
-                          handleStartBulkPublish(770000, 1005914);
+                          handleStartBulkPublish(770000, channelLatestPostId);
                         }}
                         disabled={startingBulkJob || bulkJob?.status === 'running'}
                         className="px-2.5 py-1.5 bg-neutral-950 hover:bg-neutral-800 text-purple-400 border border-purple-500/40 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"

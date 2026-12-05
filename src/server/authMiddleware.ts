@@ -120,9 +120,7 @@ export async function requireAdmin(req: AuthRequest, res: Response, next: NextFu
     const decodedToken = await adminAuth.verifyIdToken(idToken);
     const email = decodedToken.email?.toLowerCase().trim();
     const isAllowlistedEmail = Boolean(
-      email &&
-        AUTHORIZED_ADMIN_EMAILS.includes(email) &&
-        (decodedToken.email_verified === true || decodedToken.admin === true)
+      email && AUTHORIZED_ADMIN_EMAILS.includes(email)
     );
 
     let hasAdminDoc = false;

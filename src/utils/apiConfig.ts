@@ -1,7 +1,8 @@
-export const CLOUD_RUN_BACKEND_URL = 'https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app';
-export const LIVE_BACKEND_URL = 'https://ais-dev-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app';
-export const PRE_BACKEND_URL = 'https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app';
+export const CLOUD_RUN_BACKEND_URL = 'https://ais-pre-5kstbqx4er6wmb3r4nrrkr-560942295760.asia-northeast1.run.app';
+export const LIVE_BACKEND_URL = 'https://ais-dev-5kstbqx4er6wmb3r4nrrkr-560942295760.asia-northeast1.run.app';
+export const PRE_BACKEND_URL = 'https://ais-pre-5kstbqx4er6wmb3r4nrrkr-560942295760.asia-northeast1.run.app';
 export const LEGACY_BACKEND_URLS = [
+  'https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app',
   'https://ais-pre-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app',
   'https://ais-dev-4n6f3rwprixwgrrojpy5vw-560942295760.asia-northeast1.run.app',
   'https://ais-pre-gg6wpn6h5ft5rvviorewqu-828533060153.asia-northeast1.run.app',
@@ -21,13 +22,14 @@ const ENV_BACKEND_URL = (
 
 let resolvedNativeBackendUrl: string | null = null;
 let resolvedRemoteApiUrl: string | null = null;
+let resolvedRemoteStreamBackendUrl: string | null = null;
 let resolvedRemoteTranscodeUrl: string | null = null;
 let lastProbeTimestamp = 0;
 let inflightProbePromise: Promise<string | null> | null = null;
 let bridgeReadyPromise: Promise<void> | null = null;
 const PROBE_CACHE_TTL_MS = 45 * 1000;
 
-function isNativeAppRuntime(): boolean {
+export function isNativeAppRuntime(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as any;
   if (w.AndroidPlayerBridge || w.AndroidStreamBridge) return true;
@@ -43,6 +45,55 @@ function isLoadedOnRemoteLiveWebOrigin(): boolean {
   } catch {
     return false;
   }
+}
+
+export function isStaticFrontendHost(urlOrOrigin: string): boolean {
+  if (!urlOrOrigin) return false;
+  try {
+    const raw = urlOrOrigin.includes('://') ? urlOrOrigin : `https://${urlOrOrigin}`;
+    const host = new URL(raw).hostname.toLowerCase();
+    return (
+      host.endsWith('.workers.dev') ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.web.app') ||
+      host.endsWith('.firebaseapp.com') ||
+      host.endsWith('.github.io') ||
+      host.endsWith('.netlify.app') ||
+      host.endsWith('.vercel.app')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pure helper to select the active stream API base URL for native APK runtimes vs web browsers.
+ * Ensures static frontend origins (e.g. workers.dev where telegramConfigured=false) are NEVER used
+ * as stream/transcode endpoints inside the APK.
+ */
+export function selectStreamApiBaseUrl(params: {
+  isNative: boolean;
+  customServer?: string;
+  envBackendUrl?: string;
+  remoteTranscodeUrl?: string | null;
+  remoteStreamUrl?: string | null;
+  localBridgeUrl?: string;
+  resolvedNativeUrl?: string | null;
+}): string {
+  const custom = (params.customServer || '').trim().replace(/\/+$/, '');
+  if (custom) return custom;
+
+  if (!params.isNative) {
+    return (params.envBackendUrl || '').trim().replace(/\/+$/, '');
+  }
+
+  return (
+    (params.remoteTranscodeUrl || '').trim().replace(/\/+$/, '') ||
+    (params.remoteStreamUrl || '').trim().replace(/\/+$/, '') ||
+    (params.localBridgeUrl || '').trim().replace(/\/+$/, '') ||
+    (params.resolvedNativeUrl || '').trim().replace(/\/+$/, '') ||
+    ''
+  );
 }
 
 /**
@@ -94,6 +145,21 @@ export function isUsingLocalNativeBridge(): boolean {
   return /^https?:\/\/127\.0\.0\.1:\d+/i.test(base);
 }
 
+export function hasRemoteStreamBackend(): boolean {
+  if (!isNativeAppRuntime()) return true;
+  if (resolvedRemoteStreamBackendUrl || resolvedRemoteTranscodeUrl) return true;
+  try {
+    const customServer = (localStorage.getItem('movie_portal_backend_url') || '').trim();
+    if (customServer && !isStaticFrontendHost(customServer)) return true;
+  } catch {}
+  return false;
+}
+
+export function getRemoteStreamBackendUrl(): string {
+  if (!isNativeAppRuntime()) return '';
+  return resolvedRemoteStreamBackendUrl || resolvedRemoteTranscodeUrl || '';
+}
+
 export function hasRemoteTranscodeBackend(): boolean {
   if (!isNativeAppRuntime()) return true;
   return Boolean(resolvedRemoteTranscodeUrl);
@@ -114,21 +180,28 @@ export function getRemoteApiBaseUrl(): string {
   } catch {}
 
   if (!isNativeAppRuntime()) {
-    return ENV_BACKEND_URL || '';
+    const currentOrigin =
+      typeof window !== 'undefined' && window.location ? window.location.origin.replace(/\/+$/, '') : '';
+    if (currentOrigin && !isStaticFrontendHost(currentOrigin)) {
+      return currentOrigin;
+    }
+    return ENV_BACKEND_URL || PRE_BACKEND_URL;
   }
 
   if (isLoadedOnRemoteLiveWebOrigin()) {
     return (
-      resolvedRemoteApiUrl ||
       resolvedRemoteTranscodeUrl ||
+      resolvedRemoteStreamBackendUrl ||
+      resolvedRemoteApiUrl ||
       (window.location?.origin ? window.location.origin.replace(/\/+$/, '') : '') ||
       PRE_BACKEND_URL
     );
   }
 
   return (
-    resolvedRemoteApiUrl ||
     resolvedRemoteTranscodeUrl ||
+    resolvedRemoteStreamBackendUrl ||
+    resolvedRemoteApiUrl ||
     getNativeSavedBackendUrl() ||
     ENV_BACKEND_URL ||
     PRE_BACKEND_URL
@@ -150,6 +223,7 @@ export function getRemoteCatalogCandidateUrls(): string[] {
     new Set(
       [
         custom,
+        resolvedRemoteStreamBackendUrl || '',
         resolvedRemoteApiUrl || '',
         resolvedRemoteTranscodeUrl || '',
         nativeSaved,
@@ -170,6 +244,8 @@ export function forceUseLocalNativeBridge(): string {
   const localUrl = getNativeLocalBridgeUrl();
   if (localUrl) {
     resolvedNativeBackendUrl = localUrl;
+    resolvedRemoteStreamBackendUrl = null;
+    resolvedRemoteTranscodeUrl = null;
     lastProbeTimestamp = Date.now();
   }
   return localUrl;
@@ -205,49 +281,29 @@ export async function ensureAndroidStreamBridge(): Promise<string> {
 }
 
 /**
- * Returns the base URL for API requests.
- * - Browser sessions (Chrome on AI Studio, Render, Cloud Run, localhost web): use relative `/api/...` paths.
- * - Native Android APK (Capacitor https://localhost): resolve live public backend URL,
- *   or built-in localhost Telegram streaming bridge for stream endpoints if no public transcode backend is reachable.
+ * Returns the base URL for stream & backend API requests.
+ * - Browser sessions (Chrome on AI Studio, Cloudflare, Cloud Run, localhost web): use ENV_BACKEND_URL or relative `/api/...` paths.
+ * - Native Android APK (whether loaded on bundled localhost OR remote live workers.dev):
+ *   prioritize verified stream-capable remote backend (`telegramConfigured`), else built-in `127.0.0.1` local bridge.
+ *   Never route stream requests to a static UI host (`workers.dev`) where `/api/stream` returns HTML.
  */
 export function getApiBaseUrl(): string {
   if (typeof window === 'undefined') return '';
 
-  // 1. User or runtime override (only if explicitly configured)
+  let customServer = '';
   try {
-    const customServer = localStorage.getItem('movie_portal_backend_url');
-    if (customServer && customServer.trim()) {
-      return customServer.trim().replace(/\/+$/, '');
-    }
+    customServer = (localStorage.getItem('movie_portal_backend_url') || '').trim();
   } catch {}
 
-  // 2. Regular web browser: use VITE_API_BASE_URL when configured (e.g. Cloudflare Pages), otherwise relative paths
-  if (!isNativeAppRuntime()) {
-    return ENV_BACKEND_URL || '';
-  }
-
-  // 3. For Native APK loaded on a live HTTPS server: use same-origin unless another remote transcode server was resolved
-  if (isLoadedOnRemoteLiveWebOrigin()) {
-    return (
-      resolvedRemoteTranscodeUrl ||
-      resolvedRemoteApiUrl ||
-      resolvedNativeBackendUrl ||
-      (typeof window !== 'undefined' && window.location?.origin ? window.location.origin.replace(/\/+$/, '') : '') ||
-      ''
-    );
-  }
-
-  // 4. For Native APK loaded from bundled localhost: prefer healthy public backend, else local bridge for streams
-  const localBridge = getNativeLocalBridgeUrl();
-  return (
-    resolvedRemoteTranscodeUrl ||
-    localBridge ||
-    resolvedRemoteApiUrl ||
-    resolvedNativeBackendUrl ||
-    getNativeSavedBackendUrl() ||
-    ENV_BACKEND_URL ||
-    ''
-  );
+  return selectStreamApiBaseUrl({
+    isNative: isNativeAppRuntime(),
+    customServer,
+    envBackendUrl: ENV_BACKEND_URL,
+    remoteTranscodeUrl: resolvedRemoteTranscodeUrl,
+    remoteStreamUrl: resolvedRemoteStreamBackendUrl,
+    localBridgeUrl: getNativeLocalBridgeUrl(),
+    resolvedNativeUrl: resolvedNativeBackendUrl,
+  });
 }
 
 interface HealthCheckResult {
@@ -256,7 +312,7 @@ interface HealthCheckResult {
   telegramConfigured: boolean;
 }
 
-async function checkBackendHealth(baseUrl: string, timeoutMs = 3800): Promise<HealthCheckResult> {
+async function checkBackendHealth(baseUrl: string, timeoutMs = 4800): Promise<HealthCheckResult> {
   const target = baseUrl.replace(/\/+$/, '');
   if (!target) return { ok: false, transcodeSupported: false, telegramConfigured: false };
   const healthUrl = `${target}/api/health`;
@@ -284,10 +340,15 @@ async function checkBackendHealth(baseUrl: string, timeoutMs = 3800): Promise<He
     if (!data || data.status !== 'ok') {
       return { ok: false, transcodeSupported: false, telegramConfigured: false };
     }
-    const telegramConfigured = data.telegramConfigured !== false;
+    const isStaticFallback =
+      data.staticOnly === true ||
+      data.isStaticFrontend === true ||
+      (data.otaEnabled === true && data.telegramConfigured === false && data.hlsSupported === false);
+    const telegramConfigured = !isStaticFallback && data.telegramConfigured !== false;
     const transcodeSupported =
-      data.transcodeSupported === true ||
-      (data.ffmpegAvailable === true && data.ffprobeAvailable === true && telegramConfigured);
+      telegramConfigured &&
+      (data.transcodeSupported === true ||
+        (data.ffmpegAvailable === true && data.ffprobeAvailable === true));
     return { ok: true, transcodeSupported, telegramConfigured };
   } catch {
     return { ok: false, transcodeSupported: false, telegramConfigured: false };
@@ -306,7 +367,7 @@ async function fetchFirestoreConfiguredBackendUrls(): Promise<string[]> {
         const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
         if (!snap || !snap.exists()) return [];
         const d: any = snap.data() || {};
-        return [d.backendUrl, d.liveAppUrl, d.webAppUrl, d.apiBaseUrl, d.frontendUrl, d.url]
+        return [d.streamUrl, d.backendUrl, d.apiBaseUrl, d.liveAppUrl, d.webAppUrl, d.frontendUrl, d.url]
           .map((v) => String(v || '').trim().replace(/\/+$/, ''))
           .filter((v) => /^https?:\/\//i.test(v) && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(v));
       } catch {
@@ -314,7 +375,7 @@ async function fetchFirestoreConfiguredBackendUrls(): Promise<string[]> {
       }
     };
 
-    const controllerTimeout = new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2200));
+    const controllerTimeout = new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 2400));
     const readAll = Promise.all([readDocUrls('app_config'), readDocUrls('admins')])
       .then(([pubUrls, adminUrls]) => Array.from(new Set([...pubUrls, ...adminUrls])))
       .catch(() => [] as string[]);
@@ -334,7 +395,9 @@ async function fetchGitHubLiveAppUrl(): Promise<string> {
     ).finally(() => clearTimeout(timer));
     if (!res.ok) return '';
     const data = await res.json().catch(() => null);
-    const url = String(data?.liveAppUrl || data?.webAppUrl || '').trim().replace(/\/+$/, '');
+    const url = String(data?.backendUrl || data?.streamUrl || data?.liveAppUrl || data?.webAppUrl || '')
+      .trim()
+      .replace(/\/+$/, '');
     return /^https?:\/\//i.test(url) && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(url) ? url : '';
   } catch {
     return '';
@@ -346,11 +409,11 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
 
   if (
     !force &&
-    (resolvedRemoteApiUrl || resolvedNativeBackendUrl) &&
+    (resolvedRemoteStreamBackendUrl || resolvedRemoteTranscodeUrl || resolvedNativeBackendUrl) &&
     Date.now() - lastProbeTimestamp < PROBE_CACHE_TTL_MS
   ) {
     await bridgeInitPromise;
-    return resolvedRemoteApiUrl || resolvedNativeBackendUrl;
+    return resolvedRemoteTranscodeUrl || resolvedRemoteStreamBackendUrl || resolvedNativeBackendUrl;
   }
 
   if (!force && inflightProbePromise) {
@@ -373,11 +436,11 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
         [
           custom,
           nativeSaved,
-          currentOrigin,
           ENV_BACKEND_URL,
           PRE_BACKEND_URL,
           LIVE_BACKEND_URL,
           CLOUD_RUN_BACKEND_URL,
+          currentOrigin,
           ...LEGACY_BACKEND_URLS,
         ].filter(Boolean)
       )
@@ -385,7 +448,7 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
 
     const checkResults = new Map<string, HealthCheckResult & { candidate: string }>();
     const probeCandidate = async (candidate: string) => {
-      const res = await checkBackendHealth(candidate, 3200);
+      const res = await checkBackendHealth(candidate, 5200);
       const entry = { candidate, ...res };
       checkResults.set(candidate, entry);
       return entry;
@@ -399,7 +462,7 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
             .filter((u) => u && !checkResults.has(u))
             .map((u) => probeCandidate(u))
         );
-        return results.find((r) => r.ok) || results[0] || null;
+        return results.find((r) => r.ok && r.telegramConfigured) || results.find((r) => r.ok) || results[0] || null;
       }),
       fetchGitHubLiveAppUrl().then(async (ghUrl) => {
         if (ghUrl && !checkResults.has(ghUrl)) {
@@ -426,6 +489,7 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
     if (firstHealthy) {
       resolvedNativeBackendUrl = firstHealthy.candidate;
       resolvedRemoteApiUrl = firstHealthy.candidate;
+      resolvedRemoteStreamBackendUrl = firstHealthy.candidate;
       resolvedRemoteTranscodeUrl = firstHealthy.candidate;
       lastProbeTimestamp = Date.now();
       try {
@@ -442,6 +506,7 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
     if (fullHealthy) {
       resolvedNativeBackendUrl = fullHealthy.candidate;
       resolvedRemoteApiUrl = fullHealthy.candidate;
+      resolvedRemoteStreamBackendUrl = fullHealthy.candidate;
       resolvedRemoteTranscodeUrl = fullHealthy.candidate;
       lastProbeTimestamp = Date.now();
       try {
@@ -452,29 +517,42 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
       return fullHealthy.candidate;
     }
 
-    // Even if FFmpeg transcode is unavailable on the remote host, keep the healthy remote API URL
-    // for catalog (/api/movies/catalog), live SSE, metadata, posters, and updates!
+    // Remote backend has Telegram streaming configured (even without FFmpeg transcoding)
+    const streamCapableRemote = checks.find((c) => c.ok && c.telegramConfigured);
+    if (streamCapableRemote) {
+      resolvedRemoteStreamBackendUrl = streamCapableRemote.candidate;
+      resolvedRemoteApiUrl = streamCapableRemote.candidate;
+      resolvedRemoteTranscodeUrl = null;
+      resolvedNativeBackendUrl = streamCapableRemote.candidate;
+      lastProbeTimestamp = Date.now();
+      try {
+        (window as any).AndroidPlayerBridge?.setBackendBaseUrl?.(streamCapableRemote.candidate);
+      } catch {}
+      console.info('[MovieHub Sync Diag] Resolved remote stream backend (no FFmpeg):', streamCapableRemote.candidate);
+      await bridgeInitPromise;
+      return streamCapableRemote.candidate;
+    }
+
+    // Static / catalog-only host (e.g. Cloudflare Workers frontend where telegramConfigured: false).
+    // Keep it for catalog/API metadata, but NEVER route video streams or overwrite AndroidPlayerBridge backend URL with it.
     const healthyRemoteApi = checks.find((c) => c.ok);
     if (healthyRemoteApi) {
       resolvedRemoteApiUrl = healthyRemoteApi.candidate;
-      try {
-        (window as any).AndroidPlayerBridge?.setBackendBaseUrl?.(healthyRemoteApi.candidate);
-      } catch {}
-      console.info('[MovieHub Sync Diag] Resolved remote catalog/API backend:', healthyRemoteApi.candidate);
+      console.info('[MovieHub Sync Diag] Resolved catalog/static host (streams via bridge):', healthyRemoteApi.candidate);
     }
 
+    resolvedRemoteStreamBackendUrl = null;
     resolvedRemoteTranscodeUrl = null;
 
-    // On native Android APK: use built-in in-app localhost streaming bridge for streams when no remote transcode server exists
+    // On native Android APK: use built-in in-app localhost streaming bridge when no remote stream server is reachable
     const localBridgeUrl = await bridgeInitPromise;
     if (localBridgeUrl) {
       resolvedNativeBackendUrl = localBridgeUrl;
       lastProbeTimestamp = Date.now();
-      return healthyRemoteApi?.candidate || localBridgeUrl;
+      return localBridgeUrl;
     }
 
     if (healthyRemoteApi) {
-      resolvedNativeBackendUrl = healthyRemoteApi.candidate;
       lastProbeTimestamp = Date.now();
       return healthyRemoteApi.candidate;
     }
@@ -492,15 +570,28 @@ export async function probeWorkingBackendUrl(force = false): Promise<string | nu
 
 export function buildApiUrl(path: string): string {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  if (isNativeAppRuntime() && !isLocalStreamBridgeSupportedPath(cleanPath)) {
-    const remoteBase = getRemoteApiBaseUrl();
-    return remoteBase ? `${remoteBase}${cleanPath}` : `${PRE_BACKEND_URL}${cleanPath}`;
+  if (!isNativeAppRuntime()) {
+    const currentOrigin =
+      typeof window !== 'undefined' && window.location ? window.location.origin.replace(/\/+$/, '') : '';
+    if (currentOrigin && !isStaticFrontendHost(currentOrigin)) {
+      return cleanPath;
+    }
+    const remote = getRemoteApiBaseUrl() || PRE_BACKEND_URL;
+    return `${remote.replace(/\/+$/, '')}${cleanPath}`;
   }
-  let base = getApiBaseUrl();
-  if (!base && isNativeAppRuntime()) {
-    base = PRE_BACKEND_URL;
+  const remoteBase = getRemoteApiBaseUrl() || PRE_BACKEND_URL;
+  if (isNativeAppRuntime() && isLocalStreamBridgeSupportedPath(cleanPath)) {
+    const localBase = getApiBaseUrl();
+    if (localBase && /^https?:\/\/127\.0\.0\.1/i.test(localBase)) {
+      return `${localBase}${cleanPath}`;
+    }
   }
-  return base ? `${base}${cleanPath}` : cleanPath;
+  const base = getApiBaseUrl();
+  const activeBase =
+    base && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(base) && !isStaticFrontendHost(base)
+      ? base
+      : remoteBase;
+  return `${activeBase.replace(/\/+$/, '')}${cleanPath}`;
 }
 
 /**
@@ -514,7 +605,10 @@ export function buildAbsoluteDownloadUrl(pathOrUrl: string): string {
   const cleanPath = clean.startsWith('/') ? clean : `/${clean}`;
 
   if (isNativeAppRuntime()) {
-    const remote = getRemoteTranscodeBackendUrl() || (isLocalStreamBridgeSupportedPath(cleanPath) ? '' : getRemoteApiBaseUrl());
+    const remote =
+      getRemoteTranscodeBackendUrl() ||
+      getRemoteStreamBackendUrl() ||
+      (isLocalStreamBridgeSupportedPath(cleanPath) ? '' : getRemoteApiBaseUrl());
     if (remote) {
       return `${remote.replace(/\/+$/, '')}${cleanPath}`;
     }
@@ -544,7 +638,8 @@ export async function syncLiveAppOriginToFirestoreIfPublished(force = false): Pr
       !origin.startsWith('https://') ||
       hostname === 'localhost' ||
       hostname === '127.0.0.1' ||
-      hostname.startsWith('ais-dev-')
+      hostname.startsWith('ais-dev-') ||
+      isStaticFrontendHost(origin)
     ) {
       return;
     }
@@ -553,7 +648,7 @@ export async function syncLiveAppOriginToFirestoreIfPublished(force = false): Pr
     if (!force && sessionStorage.getItem(sessionKey) === '1') return;
 
     const health = await checkBackendHealth(origin, 2500);
-    if (!health.ok) return;
+    if (!health.ok || !health.telegramConfigured) return;
 
     const [{ doc, getDoc, setDoc }, { db, auth }, quotaMod] = await Promise.all([
       import('firebase/firestore'),
@@ -608,8 +703,11 @@ if (typeof window !== 'undefined') {
     const url = String((ev as CustomEvent)?.detail || '').trim().replace(/\/+$/, '');
     if (/^https?:\/\//i.test(url) && !/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(url)) {
       resolvedRemoteApiUrl = url;
-      if (!resolvedNativeBackendUrl || /^https?:\/\/127\.0\.0\.1/i.test(resolvedNativeBackendUrl)) {
-        resolvedNativeBackendUrl = url;
+      if (!isStaticFrontendHost(url)) {
+        resolvedRemoteStreamBackendUrl = url;
+        if (!resolvedNativeBackendUrl || /^https?:\/\/127\.0\.0\.1/i.test(resolvedNativeBackendUrl)) {
+          resolvedNativeBackendUrl = url;
+        }
       }
       lastProbeTimestamp = Date.now();
     }

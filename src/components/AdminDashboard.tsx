@@ -3430,7 +3430,7 @@ export default function AdminDashboard() {
                 </div>
                 <div className="text-[11px] text-gray-400 flex items-center justify-between flex-wrap gap-1 font-mono">
                   <span>Numeric ID: <strong className="text-gray-200">2880915492</strong> (-1002880915492)</span>
-                  <span>Latest: <strong className="text-yellow-400 font-bold">#1005914</strong> • 2 Lakh+ Videos</span>
+                  <span>Latest: <strong className="text-yellow-400 font-bold">#{Number(telegramStatus?.latestPostId || telegramStatus?.latestMsgId || 1006073)}</strong> • 2 Lakh+ Videos</span>
                 </div>
               </div>
 

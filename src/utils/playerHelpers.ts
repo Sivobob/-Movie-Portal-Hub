@@ -182,10 +182,111 @@ export function resolveAuthoritativePlaybackDuration(
   return cleanCand;
 }
 
+export interface NativeServerProfile {
+  preferSoftware: boolean;
+  surfaceMode: 'texture' | 'surface';
+  mode: StreamPlaybackMode;
+  stage: 'level1_hw' | 'level2_sw' | 'level2_surface' | 'level2_remux' | 'level3_transcode';
+}
+
+/**
+ * Maps Servers 1-4 to native ExoPlayer execution profiles so all 4 servers remain distinct and functional
+ * even when no remote FFmpeg transcoding server is reachable on Android APK.
+ */
+export function resolveNativeServerProfile(
+  serverNum: number,
+  remoteTranscodeAvailable: boolean,
+  recommendedMode: StreamPlaybackMode = 'direct'
+): NativeServerProfile {
+  const srv = Number(serverNum || 1) || 1;
+  if (srv === 3) {
+    if (remoteTranscodeAvailable) {
+      return {
+        preferSoftware: true,
+        surfaceMode: 'texture',
+        mode: 'transcode',
+        stage: 'level3_transcode',
+      };
+    }
+    return {
+      preferSoftware: true,
+      surfaceMode: 'texture',
+      mode: 'direct',
+      stage: 'level2_sw',
+    };
+  }
+  if (srv === 2) {
+    if (remoteTranscodeAvailable && recommendedMode === 'direct') {
+      return {
+        preferSoftware: false,
+        surfaceMode: 'texture',
+        mode: 'remux',
+        stage: 'level2_remux',
+      };
+    }
+    return {
+      preferSoftware: false,
+      surfaceMode: 'surface',
+      mode: recommendedMode,
+      stage: 'level2_surface',
+    };
+  }
+  if (srv === 4) {
+    return {
+      preferSoftware: false,
+      surfaceMode: 'surface',
+      mode: remoteTranscodeAvailable && recommendedMode === 'transcode' ? 'transcode' : 'direct',
+      stage: remoteTranscodeAvailable && recommendedMode === 'transcode' ? 'level3_transcode' : 'level2_surface',
+    };
+  }
+  return {
+    preferSoftware: false,
+    surfaceMode: 'texture',
+    mode: remoteTranscodeAvailable ? recommendedMode : 'direct',
+    stage:
+      remoteTranscodeAvailable && recommendedMode === 'transcode'
+        ? 'level3_transcode'
+        : remoteTranscodeAvailable && recommendedMode === 'remux'
+          ? 'level2_remux'
+          : 'level1_hw',
+  };
+}
+
+export type StartupWatchdogAction = 'clear_loading' | 'escalate_remux' | 'escalate_transcode' | 'fallback_local_bridge' | 'fail_error';
+
+export function evaluateStartupWatchdogDecision(params: {
+  readyState: number;
+  autoplayBlocked: boolean;
+  hasPlayedAnyFrame: boolean;
+  isAppleDevice: boolean;
+  streamFallbackMode: StreamPlaybackMode;
+  canEscalateRemote: boolean;
+  isNative: boolean;
+  hasLocalBridge: boolean;
+  usingLocalBridge: boolean;
+}): StartupWatchdogAction {
+  if (params.readyState >= 2 || params.autoplayBlocked) {
+    return 'clear_loading';
+  }
+  if (!params.hasPlayedAnyFrame) {
+    if (params.canEscalateRemote) {
+      if (params.streamFallbackMode === 'direct') return 'escalate_remux';
+      if (params.streamFallbackMode === 'remux') return 'escalate_transcode';
+    }
+    if (params.isNative && params.hasLocalBridge && !params.usingLocalBridge) {
+      return 'fallback_local_bridge';
+    }
+    if (params.isAppleDevice && params.streamFallbackMode === 'transcode') {
+      return 'fail_error';
+    }
+  }
+  return 'fail_error';
+}
+
 /**
  * Determines exact playback mode & quality scaling behavior so:
- * - Selecting 360P/480P/720P without an explicit quality URL forces scaled server transcoding (HLS `.m3u8` with `&quality=360p` etc.)
- * - Selecting 1080P preserves fast `direct` playback if the primary stream is already `direct`-compatible and not already forced into `transcode`.
+ * - Selecting 360P/480P/720P without an explicit quality URL forces scaled server transcoding (HLS `.m3u8` with `&quality=360p` etc.) when remote transcode is available.
+ * - On native Android without a remote transcoding server (`canScaleRemote === false`), safely routes through direct local-bridge/HTTP streaming instead of requesting nonexistent `/api/telegram/hls/playlist.m3u8`.
  * - Selecting an explicit quality URL still honors `remux`/`transcode` fallback or preflight recommendation so MKV/HEVC tiers never stall in raw `direct`.
  * - Selected servers 1..4 route cleanly across HLS, Progressive MP4 Pipe, Safe Software Transcode, and High-Speed Remux/Direct.
  */
@@ -246,6 +347,11 @@ export function resolveStreamBuildPlan(input: StreamBuildPlanInput): StreamBuild
   // Server 3 acts as safe compatibility transcode fallback when remote backend is available
   if (input.userPickedQuality && serverNum === 3 && input.canScaleRemote && !explicitUrl && isTelegram) {
     effectiveMode = 'transcode';
+  }
+
+  // Never emit server-side transcode/remux flags on native APK when no remote transcoding backend exists
+  if (input.isNativePlatform && !input.canScaleRemote && effectiveMode !== 'direct') {
+    effectiveMode = 'direct';
   }
 
   const isServerPipe = effectiveMode === 'remux' || effectiveMode === 'transcode';

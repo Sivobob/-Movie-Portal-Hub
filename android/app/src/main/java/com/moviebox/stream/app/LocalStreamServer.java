@@ -664,8 +664,15 @@ public class LocalStreamServer {
         try {
             String js = "window.__tgStreamBridge && window.__tgStreamBridge.resolveStreamInfo("
                     + JSONObject.quote(reqId) + "," + JSONObject.quote(trimmedUrl) + ");";
-            webView.post(() -> webView.evaluateJavascript(js, null));
-            MetaResult res = fut.get(35, TimeUnit.SECONDS);
+            webView.post(() -> webView.evaluateJavascript(js, (val) -> {
+                if (val == null || "null".equals(val) || "false".equals(val) || "undefined".equals(val)) {
+                    MetaResult errRes = new MetaResult();
+                    errRes.ok = false;
+                    errRes.error = "Telegram direct credentials not configured or bridge not ready";
+                    fut.complete(errRes);
+                }
+            }));
+            MetaResult res = fut.get(15, TimeUnit.SECONDS);
             if (res.ok && res.rawJson != null) {
                 streamInfoCache.put(trimmedUrl, res);
                 if (res.fileSize > 0) {
@@ -674,15 +681,16 @@ public class LocalStreamServer {
                 sendSimpleResponse(out, 200, "OK", "application/json", res.rawJson.getBytes(StandardCharsets.UTF_8), false);
             } else {
                 String errText = res.error != null ? res.error : "Stream info failed";
-                boolean isNotFound = isPermanentNotFoundError(errText);
+                boolean isMissingCreds = errText.toLowerCase().contains("credentials") || errText.toLowerCase().contains("not ready");
+                boolean isNotFound = !isMissingCreds && isPermanentNotFoundError(errText);
                 if (isNotFound) {
                     metaCache.put(trimmedUrl, res);
                 }
-                String msg = "{\"error\":" + JSONObject.quote(errText) + ",\"notFound\":" + isNotFound + "}";
+                String msg = "{\"error\":" + JSONObject.quote(errText) + ",\"notFound\":" + isNotFound + ",\"missingCredentials\":" + isMissingCreds + "}";
                 sendSimpleResponse(
                         out,
-                        isNotFound ? 404 : 502,
-                        isNotFound ? "Not Found" : "Bad Gateway",
+                        isMissingCreds ? 503 : isNotFound ? 404 : 502,
+                        isMissingCreds ? "Service Unavailable" : isNotFound ? "Not Found" : "Bad Gateway",
                         "application/json",
                         msg.getBytes(StandardCharsets.UTF_8),
                         false
@@ -709,13 +717,13 @@ public class LocalStreamServer {
 
         CompletableFuture<MetaResult> existingInflight = inflightMetaByUrl.get(telegramUrl);
         if (existingInflight != null) {
-            return existingInflight.get(60, TimeUnit.SECONDS);
+            return existingInflight.get(25, TimeUnit.SECONDS);
         }
 
         CompletableFuture<MetaResult> urlFuture = new CompletableFuture<>();
         CompletableFuture<MetaResult> prev = inflightMetaByUrl.putIfAbsent(telegramUrl, urlFuture);
         if (prev != null) {
-            return prev.get(60, TimeUnit.SECONDS);
+            return prev.get(25, TimeUnit.SECONDS);
         }
 
         String reqId = UUID.randomUUID().toString();
@@ -724,9 +732,16 @@ public class LocalStreamServer {
         try {
             String js = "window.__tgStreamBridge && window.__tgStreamBridge.resolveMeta("
                     + JSONObject.quote(reqId) + "," + JSONObject.quote(telegramUrl) + ");";
-            webView.post(() -> webView.evaluateJavascript(js, null));
+            webView.post(() -> webView.evaluateJavascript(js, (val) -> {
+                if (val == null || "null".equals(val) || "false".equals(val) || "undefined".equals(val)) {
+                    MetaResult errRes = new MetaResult();
+                    errRes.ok = false;
+                    errRes.error = "Telegram direct credentials not configured or bridge not ready";
+                    urlFuture.complete(errRes);
+                }
+            }));
 
-            MetaResult res = urlFuture.get(60, TimeUnit.SECONDS);
+            MetaResult res = urlFuture.get(25, TimeUnit.SECONDS);
             if ((res.ok && res.fileSize > 0) || isPermanentNotFoundError(res.error)) {
                 metaCache.put(telegramUrl, res);
             }

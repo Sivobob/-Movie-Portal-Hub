@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
 import { Film, Tv } from 'lucide-react';
 import { upgradePosterUrl } from '../utils/posterUrl';
-import { buildApiUrl, getRemoteTranscodeBackendUrl } from '../utils/apiConfig';
+import { buildApiUrl, getRemoteTranscodeBackendUrl, isNativeAppRuntime } from '../utils/apiConfig';
 
 interface PosterImageProps {
   posterUrl?: string | null;
@@ -61,20 +60,17 @@ export default function PosterImage({
       if (!s || s === 'N/A') return;
       if (s.startsWith('/posters/')) {
         const remoteUrl = buildApiUrl(s);
-        const cloudRunPoster = `https://ais-pre-sn6caoksdywrreidv7mlky-835315626292.asia-northeast1.run.app${s}`;
-        if (Capacitor.isNativePlatform()) {
-          // Bundled local asset loads instantaneously (<1ms); missing/future uploads fall back immediately to live backend
+        const isNative = isNativeAppRuntime();
+        if (isNative) {
           add(s);
           if (remoteUrl && /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(remoteUrl)) {
             add(remoteUrl);
           }
-          add(cloudRunPoster);
         } else {
           add(s);
           if (remoteUrl && remoteUrl !== s && /^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(remoteUrl)) {
             add(remoteUrl);
           }
-          add(cloudRunPoster);
         }
         return;
       }
@@ -89,7 +85,7 @@ export default function PosterImage({
     if (posterUrl) addWithVariants(posterUrl);
     if (backdropUrl) addWithVariants(backdropUrl);
 
-    const isNative = Capacitor.isNativePlatform();
+    const isNative = isNativeAppRuntime();
     const remoteBackend = isNative ? getRemoteTranscodeBackendUrl() : '';
     if (!isNative || remoteBackend) {
       const wikiUrl = rawList.find((u) => /wikimedia\.org/i.test(u));

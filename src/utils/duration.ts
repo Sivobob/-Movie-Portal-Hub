@@ -1,5 +1,10 @@
-import { buildApiUrl, ensureAndroidStreamBridge, isUsingLocalNativeBridge } from './apiConfig';
-import { Capacitor } from '@capacitor/core';
+import {
+  buildApiUrl,
+  ensureAndroidStreamBridge,
+  hasRemoteStreamBackend,
+  isNativeAppRuntime,
+  isUsingLocalNativeBridge,
+} from './apiConfig';
 
 /**
  * Parses any runtime / duration representation into integer seconds:
@@ -178,7 +183,8 @@ export async function fetchStreamInfo(
   const timeoutMs = Math.max(2500, options?.timeoutMs ?? 8000);
   const promise = (async (): Promise<CachedStreamInfo | null> => {
     try {
-      if (Capacitor.isNativePlatform() && isUsingLocalNativeBridge()) {
+      const isNative = isNativeAppRuntime();
+      if (isNative && isUsingLocalNativeBridge()) {
         await ensureAndroidStreamBridge().catch(() => '');
         const bridge = (window as any).__tgStreamBridge;
         if (bridge && typeof bridge.getStreamInfoDirect === 'function') {
@@ -193,19 +199,33 @@ export async function fetchStreamInfo(
             }
             return data;
           }
-          if (data && data.status === 'error' && (data.notFound || isPermanentStreamNotFound(data.error))) {
-            return {
-              status: 'error',
-              notFound: true,
-              error: String(data.error || 'Telegram post not found'),
-            };
+          if (data && data.status === 'error') {
+            if (data.missingCredentials) {
+              return {
+                status: 'error',
+                missingCredentials: true,
+                notFound: false,
+                error: String(data.error || 'Telegram client credentials not configured'),
+              };
+            }
+            if (data.notFound || isPermanentStreamNotFound(data.error)) {
+              return {
+                status: 'error',
+                notFound: true,
+                error: String(data.error || 'Telegram post not found'),
+              };
+            }
           }
           return null;
         }
       }
 
+      if (isNative && !hasRemoteStreamBackend()) {
+        return null;
+      }
+
       const infoUrl = buildApiUrl(`/api/telegram/stream-info?url=${encodeURIComponent(trimmed)}`);
-      if (!infoUrl || (Capacitor.isNativePlatform() && isUsingLocalNativeBridge() && !infoUrl.startsWith('http'))) {
+      if (!infoUrl || (isNative && isUsingLocalNativeBridge() && !infoUrl.startsWith('http'))) {
         return null;
       }
       const controller = new AbortController();
@@ -213,6 +233,10 @@ export async function fetchStreamInfo(
       const res = await fetch(infoUrl, { cache: 'no-store', signal: controller.signal }).finally(() =>
         clearTimeout(timer)
       );
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        return null;
+      }
       if (!res.ok) {
         const errBody = await res.json().catch(() => null);
         const errMsg = String(errBody?.error || '');

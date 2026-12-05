@@ -458,7 +458,7 @@ export default function HomePage() {
     }, 4500);
 
     return () => clearInterval(interval);
-  }, [category, featuredMovies.length, isUserInteracting, activeSlideIndex]);
+  }, [category, featuredMovies.length, isUserInteracting]);
 
   const handleManualSwipe = (direction: 'left' | 'right') => {
     if (featuredMovies.length <= 1) return;

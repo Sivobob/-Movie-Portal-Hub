@@ -1,12 +1,11 @@
 import React, { memo } from 'react';
-import { motion } from 'framer-motion';
 import PosterImage from './PosterImage';
 import { getVisibleQualityBadge } from '../utils/qualityBadge';
 
 const MovieCard = memo(({
   movie,
   onClick,
-  loading = 'eager',
+  loading = 'lazy',
 }: {
   movie: any;
   onClick: () => void;
@@ -17,12 +16,9 @@ const MovieCard = memo(({
   const releaseYear = movie?.releaseYear || movie?.year;
 
   return (
-    <motion.div
-      className="flex flex-col cursor-pointer group touch-pan-y select-none transform-gpu"
-      whileHover={{ y: -2 }}
-      whileTap={{ scale: 0.97 }}
-      transition={{ duration: 0.14, ease: 'easeOut' }}
+    <div
       onClick={onClick}
+      className="flex flex-col cursor-pointer group touch-pan-y select-none transform-gpu transition-transform duration-150 ease-out hover:-translate-y-1 active:scale-[0.97]"
     >
       <div className="relative rounded-xl overflow-hidden aspect-[2/3] shadow-lg shadow-black/80 border border-white/15 group-hover:border-white/45 bg-black transition-colors">
         <PosterImage
@@ -48,7 +44,7 @@ const MovieCard = memo(({
           {releaseYear ? String(releaseYear) : movie.displayCategory || (isSeries ? 'Series' : 'Movie')}
         </p>
       </div>
-    </motion.div>
+    </div>
   );
 });
 
